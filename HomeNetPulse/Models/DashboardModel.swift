@@ -71,6 +71,9 @@ final class DashboardModel {
     /// Set by the menu bar popup to ask the main window to show an item's details.
     var requestedRoute: Route?
 
+    /// Moments when a card changed health, each with the network report at the time.
+    let history = EventHistory()
+
     private var autoRefreshTask: Task<Void, Never>?
 
     init(settings: AppSettings) {
@@ -89,6 +92,7 @@ final class DashboardModel {
             if local && wasOff {
                 // Back on Wi-Fi: start fresh rather than showing the old network's state.
                 self.lastLANScan = nil
+                self.history.resetBaseline()
                 Task { await self.refresh() }
             }
         }
@@ -320,6 +324,19 @@ final class DashboardModel {
         // DNS last: it needs the router's address and the ISP's DNS servers found above.
         await refreshDNS()
         await refreshWiFi()
+        recordHealthChanges()
+    }
+
+    /// Adds a history event when any card's health differs from the last refresh.
+    private func recordHealthChanges() {
+        // Another network (or a mismatch) would show up as everything changing; start over instead.
+        if case .mismatch = verification { history.resetBaseline(); return }
+        var parts: [(id: String, name: String, health: Health)] = [
+            ("internet", "Internet", internetHealth),
+            ("gateway", "Fiber Gateway", gatewayHealth),
+        ]
+        for s in baseStations { parts.append(("station:\(s.id)", s.name, s.health)) }
+        history.observe(parts) { NetworkReport.event($0, self) }
     }
 
     /// Servers to test: this device's configured DNS, the router, the ISP's and two public resolvers.

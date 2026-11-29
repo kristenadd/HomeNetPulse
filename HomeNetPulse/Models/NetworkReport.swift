@@ -28,6 +28,15 @@ enum NetworkReport {
         return r.text
     }
 
+    /// A health change with the whole-network report as it was at that moment.
+    static func event(_ changes: [HealthChange], _ m: DashboardModel) -> String {
+        var r = Report()
+        r.title("Network change: \(changes.map(\.title).joined(separator: ", "))")
+        for c in changes { r.line(c.component, "\(c.fromHealth.label) → \(c.toHealth.label)") }
+        r.blank()
+        return r.text + network(m)
+    }
+
     static func internet(_ m: DashboardModel) -> String {
         var r = header("Internet", m); internet(m, into: &r); return r.text
     }

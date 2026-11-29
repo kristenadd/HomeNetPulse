@@ -160,6 +160,8 @@ struct DashboardView: View {
                     }
                     devicesNode
                         .padding(.top, 28)
+                    HistoryCard()
+                        .padding(.top, 16)
                     footer
                 }
                 .padding(16)
