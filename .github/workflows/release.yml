@@ -1,11 +1,15 @@
 # Builds, signs and releases HomeNet Pulse:
 #   - Mac: Developer ID–signed, notarized and stapled DMG
 #   - iPhone / iPad: ad-hoc .ipa for the team's registered devices, uploaded to Firebase App Distribution
-# then tags vX.Y.Z and publishes a GitHub release with both, plus the signed Sparkle feed
+#   - Windows: HomeNetPulse-X.Y.Z-windows.zip (windows/build.ps1, tests included)
+# then tags vX.Y.Z and publishes a GitHub release with all three, plus the signed Sparkle feed
 # (appcast.xml) that installed Mac copies check daily (…/releases/latest/download/appcast.xml).
+# The Windows app checks the latest release for the -windows.zip.
 #
 # Runs on every push to main (not for docs or local-only scripts), or by hand (Actions ▸ Release ▸
-# Run workflow). One macOS job does everything.
+# Run workflow). Jobs: version (works out X.Y.Z) → windows (builds the zip) → release (macOS:
+# builds the Apple apps and publishes everything). If the Windows build or its tests fail, nothing
+# is released.
 #
 # Versions: the next version after the newest vX.Y.Z tag (scripts/next-version.sh), patch + 1. Put
 # #minor or #major in a commit message to bump that part, or raise MARKETING_VERSION in project.yml
@@ -43,7 +47,6 @@ on:
       - "scripts/update-manuf.sh"
       - "scripts/convert-manuf.py"
       - "scripts/make-icon.swift"
-      - "windows/**"   # the Windows port builds separately (windows/build.ps1)
   workflow_dispatch:
     inputs:
       bump:
@@ -73,16 +76,20 @@ env:
   NOTARY_PROFILE: HomeNetPulse-Notary
 
 jobs:
-  release:
+  version:
     if: ${{ !contains(github.event.head_commit.message, '[skip release]') }}
-    runs-on: macos-latest
-    timeout-minutes: 60
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      build: ${{ steps.version.outputs.build }}
     steps:
       - uses: actions/checkout@v5
         with:
           fetch-depth: 0 # all tags and history, to work out the version
 
       - name: Work out the version
+        id: version
         env:
           BEFORE: ${{ github.event.before }}
           INPUT_BUMP: ${{ inputs.bump }}
@@ -100,8 +107,41 @@ jobs:
             echo "::error::Tag v$version already exists"; exit 1
           fi
           echo "Releasing $version ($bump bump), build $GITHUB_RUN_NUMBER"
-          echo "VERSION=$version" >> "$GITHUB_ENV"
-          echo "BUILD_NUMBER=$GITHUB_RUN_NUMBER" >> "$GITHUB_ENV"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "build=$GITHUB_RUN_NUMBER" >> "$GITHUB_OUTPUT"
+
+  windows:
+    needs: version
+    runs-on: windows-latest
+    timeout-minutes: 20
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Build and test the Windows app
+        shell: powershell
+        run: ./windows/build.ps1 -Version $env:VERSION -Build $env:BUILD_NUMBER -Test -Zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: windows/bin/HomeNetPulse-${{ env.VERSION }}-windows.zip
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: [version, windows]
+    runs-on: macos-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      BUILD_NUMBER: ${{ needs.version.outputs.build }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0 # the release notes list the commits since the previous tag
 
       - name: Select Xcode
         run: |
@@ -205,14 +245,20 @@ jobs:
             > build/release/notes.html
           scripts/make-appcast.sh "build/release/HomeNetPulse-$VERSION.dmg" "$VERSION" "$BUILD_NUMBER" build/release/notes.html
 
+      - name: Get the Windows build
+        uses: actions/download-artifact@v4
+        with:
+          name: windows
+          path: build/release
+
       - name: Publish the GitHub release
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           cd build/release
-          dmg="HomeNetPulse-$VERSION.dmg" ipa="HomeNetPulse-$VERSION-ios.ipa"
-          shasum -a 256 "$dmg" "$ipa" > "HomeNetPulse-$VERSION.sha256"
-          gh release create "v$VERSION" "$dmg" "$ipa" "HomeNetPulse-$VERSION.sha256" appcast.xml \
+          dmg="HomeNetPulse-$VERSION.dmg" ipa="HomeNetPulse-$VERSION-ios.ipa" zip="HomeNetPulse-$VERSION-windows.zip"
+          shasum -a 256 "$dmg" "$ipa" "$zip" > "HomeNetPulse-$VERSION.sha256"
+          gh release create "v$VERSION" "$dmg" "$ipa" "$zip" "HomeNetPulse-$VERSION.sha256" appcast.xml \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "HomeNet Pulse $VERSION" --notes-file notes.md
 

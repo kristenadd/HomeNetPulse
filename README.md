@@ -14,7 +14,7 @@ A native SwiftUI app for **macOS and iOS** that keeps an eye on a home network b
 
 ## Windows
 
-A port for Windows 10 and 11, with the same dashboard, details, history and gateway actions and a notification-area icon in place of the menu bar extra, is in [`windows/`](windows/README.md). Build it with `windows/build.ps1`. Changes under `windows/` don't trigger the Mac/iOS release.
+A port for Windows 10 and 11, with the same dashboard, details, history and gateway actions and a notification-area icon in place of the menu bar extra, is in [`windows/`](windows/README.md). Build it with `windows/build.ps1`. Every release includes it as `HomeNetPulse-X.Y.Z-windows.zip`.
 
 ## Building
 
@@ -61,13 +61,14 @@ Builds and installs HomeNet Pulse (the same app ID as the Firebase release, repl
 
 ## Releasing
 
-Every push to `main` runs `.github/workflows/release.yml` on one macOS runner. It:
+Every push to `main` runs `.github/workflows/release.yml`. It:
 
 1. works out the next version from the `vX.Y.Z` tags (`scripts/next-version.sh`): patch + 1, or `#minor` / `#major` in a commit message. Raise `MARKETING_VERSION` in `project.yml` to jump ahead. The build number is the Actions run number.
-2. registers Firebase testers' iPhones and iPads with Apple (fastlane `sync_devices`).
-3. builds the ad-hoc iPhone/iPad `.ipa` (`scripts/release-ios.sh`) and the Developer ID–signed, notarized and stapled Mac DMG (`scripts/release-mac.sh`).
-4. writes the signed Sparkle update feed for the Mac (`scripts/make-appcast.sh`), with the commit messages since the previous release as the release notes.
-5. tags `vX.Y.Z`, publishes a GitHub release with the DMG, the `.ipa`, a SHA-256 list and `appcast.xml`, and uploads the `.ipa` to Firebase App Distribution (project `homenet-pulse`).
+2. builds, tests and zips the Windows app on a Windows runner (`windows/build.ps1 -Test -Zip`). If that fails, nothing is released.
+3. on a macOS runner, registers Firebase testers' iPhones and iPads with Apple (fastlane `sync_devices`).
+4. builds the ad-hoc iPhone/iPad `.ipa` (`scripts/release-ios.sh`) and the Developer ID–signed, notarized and stapled Mac DMG (`scripts/release-mac.sh`).
+5. writes the signed Sparkle update feed for the Mac (`scripts/make-appcast.sh`), with the commit messages since the previous release as the release notes.
+6. tags `vX.Y.Z`, publishes a GitHub release with the DMG, the `.ipa`, the Windows zip, a SHA-256 list and `appcast.xml`, and uploads the `.ipa` to Firebase App Distribution (project `homenet-pulse`).
 
 Put `[skip release]` in a commit message to push without releasing. Changes to Markdown files and the local-only scripts don't trigger a release. You can also run it by hand from **Actions ▸ Release ▸ Run workflow** and pick the version part to bump and the Firebase groups to invite.
 
@@ -78,6 +79,7 @@ Settings shows the installed version and build at the bottom.
 ### Updates
 
 - **Mac:** the app checks daily with [Sparkle](https://sparkle-project.org) and offers to install new releases. It reads `appcast.xml` from the newest release (`…/releases/latest/download/appcast.xml`), so publishing a release is all it takes. Settings has the automatic-check toggle and **Check for Updates…**, which is also in the app menu while the main window is open. The Debug app never updates itself.
+- **Windows:** the app checks the latest GitHub release daily for a newer `-windows.zip` and offers to download it. It isn't code-signed, so Windows SmartScreen may warn the first time a new download runs.
 - **iPhone and iPad:** Firebase App Distribution emails testers about each new release, and the App Tester app installs it.
 
 Sparkle only installs an update whose feed and DMG are signed with the private key matching `SUPublicEDKey` in `project.yml`, and whose app is signed by the same Developer ID team. The private key is in the login keychain (Sparkle account `HomeNetPulse`, made by `generate_keys --account HomeNetPulse`) and in the `SPARKLE_PRIVATE_KEY` repository secret. Keep a backup: if it's lost, installed copies can't verify new updates and have to be updated by hand once. To set the secret again after a build has fetched Sparkle:
