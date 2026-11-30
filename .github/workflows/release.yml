@@ -43,6 +43,7 @@ on:
       - "scripts/update-manuf.sh"
       - "scripts/convert-manuf.py"
       - "scripts/make-icon.swift"
+      - "windows/**"   # the Windows port builds separately (windows/build.ps1)
   workflow_dispatch:
     inputs:
       bump:

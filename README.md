@@ -12,6 +12,10 @@ A native SwiftUI app for **macOS and iOS** that keeps an eye on a home network b
 - **Reboot**: restarts the gateway through `cgi-bin/restart.ha`, after asking you to confirm. The button is highlighted when the internet is unreachable.
 - **Keychain**: the router URL and Device Access Code are stored in the Keychain (this device only).
 
+## Windows
+
+A port for Windows 10 and 11, with the same dashboard, details, history and gateway actions and a notification-area icon in place of the menu bar extra, is in [`windows/`](windows/README.md). Build it with `windows/build.ps1`. Changes under `windows/` don't trigger the Mac/iOS release.
+
 ## Building
 
 Requires Xcode 16+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen) if you change `project.yml`.
