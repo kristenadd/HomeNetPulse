@@ -53,7 +53,7 @@ On the Mac, Debug builds are a separate app, **HomeNet Pulse (Debug)** (`com.kri
 ./scripts/install-ios.sh
 ```
 
-Builds and installs HomeNet Pulse (the same app ID as the Firebase release, replacing it) on every paired iPhone and iPad that's available, or only on the device IDs you pass. Add `--launch` to also open it on each device.
+Builds and installs HomeNet Pulse (the same app ID as the Firebase release, replacing it) on every paired iPhone and iPad that's available, or only on the device IDs you pass. Add `--launch` to also open it on each device. A device that isn't registered on the developer account yet (a new phone) is registered automatically, which also adds it to the next Firebase release.
 
 ## Releasing
 
