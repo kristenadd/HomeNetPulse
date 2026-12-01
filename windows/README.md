@@ -24,6 +24,10 @@ Needs Visual Studio 2022 or later (any edition) or the Visual Studio Build Tools
 
 The manufacturer table (`../HomeNetPulse/Resources/manuf.tsv`) and the app icon are embedded in the exe.
 
+## Installing
+
+`../scripts/install-windows.ps1` installs or updates the latest release (or the version you pass) in `%LOCALAPPDATA%\Programs\HomeNet Pulse`, with a Start menu shortcut and a Settings ▸ Apps entry; `-Uninstall` removes it. See the main README.
+
 ## How the Mac features map to Windows
 
 | Feature | Mac | Windows |
@@ -39,7 +43,7 @@ The manufacturer table (`../HomeNetPulse/Resources/manuf.tsv`) and the app icon 
 | Menu bar extra | Template icon + latency, popover | Notification-area icon (monochrome when healthy, orange / red otherwise, or the latency in ms), popup with the same chain, right-click menu |
 | Launch at login | `SMAppService` | `HKCU\…\Run` entry; started at sign-in it opens in the notification area (`--background`) |
 | Manage AirPort | AirPort Utility | AirPort Utility 5.6 for Windows if it's installed (`AirPort\APUtil.exe`), else Apple's download page |
-| Updates | Sparkle | Checks the latest GitHub release for an asset whose name mentions Windows (e.g. `HomeNetPulse-1.2.0-windows.zip`) and offers to download it. The release workflow builds and attaches that zip to every release. |
+| Updates | Sparkle | Checks the latest GitHub release for an asset whose name mentions Windows (e.g. `HomeNetPulse-1.2.0-windows.zip`) and offers to download it; `scripts/install-windows.ps1` installs it. The release workflow builds and attaches that zip to every release. |
 | Dark mode | System appearance | Follows Windows' app mode, including the title bar |
 
 Like the Mac app, closing the window keeps monitoring while the notification-area icon is on, and only one copy runs at a time: launching it again brings the window forward.

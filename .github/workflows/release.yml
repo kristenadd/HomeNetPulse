@@ -43,6 +43,7 @@ on:
       - "**.md"
       - ".gitignore"
       - "scripts/install-*.sh"
+      - "scripts/install-*.ps1"
       - "scripts/run-debug-mac.sh"
       - "scripts/update-manuf.sh"
       - "scripts/convert-manuf.py"

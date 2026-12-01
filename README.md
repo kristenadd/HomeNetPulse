@@ -16,6 +16,16 @@ A native SwiftUI app for **macOS and iOS** that keeps an eye on a home network b
 
 A port for Windows 10 and 11, with the same dashboard, details, history and gateway actions and a notification-area icon in place of the menu bar extra, is in [`windows/`](windows/README.md). Build it with `windows/build.ps1`. Every release includes it as `HomeNetPulse-X.Y.Z-windows.zip`.
 
+### Installing on Windows
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1          # latest release
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 1.0.7    # a specific version
+powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Uninstall
+```
+
+This downloads the Windows zip from the GitHub release, checks it against the release's SHA-256 list, quits any running release copy and installs `HomeNetPulse.exe` for the current user in `%LOCALAPPDATA%\Programs\HomeNet Pulse` (no administrator rights). It adds a Start menu shortcut and an entry in **Settings ▸ Apps** that uninstalls it, keeps *Launch at sign-in* pointing at the installed copy, and opens the app. Run it again to update. Settings, history and the gateway access code are kept when updating or uninstalling. As on the Mac, only release builds are installed; Debug builds (`windows/build.ps1 -Configuration Debug`) are a separate app, **HomeNet Pulse (Debug)**.
+
 ## Building
 
 Requires Xcode 16+ and [XcodeGen](https://github.com/yonaskolb/XcodeGen) if you change `project.yml`.
