@@ -74,8 +74,8 @@ private struct EventRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: event.health.symbol)
-                .foregroundStyle(event.health.color)
+            Image(systemName: event.symbol)
+                .foregroundStyle(event.tint)
                 .font(.title3)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
@@ -101,14 +101,15 @@ struct EventDetailSheet: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 16) {
                     HStack(spacing: 12) {
-                        Image(systemName: event.health.symbol)
-                            .font(.largeTitle).foregroundStyle(event.health.color)
+                        Image(systemName: event.symbol)
+                            .font(.largeTitle).foregroundStyle(event.tint)
                         VStack(alignment: .leading, spacing: 2) {
                             Text(event.title).font(.title3.weight(.bold))
                             Text(event.date.formatted(date: .complete, time: .standard))
                                 .font(.subheadline).foregroundStyle(.secondary)
                         }
                     }
+                    if !event.changes.isEmpty {
                     VStack(alignment: .leading, spacing: 4) {
                         ForEach(Array(event.changes.enumerated()), id: \.offset) { _, c in
                             HStack(spacing: 6) {
@@ -122,6 +123,7 @@ struct EventDetailSheet: View {
                     }
                     .padding(12)
                     .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    }
                     Text(event.report)
                         .font(.caption.monospaced())
                         .textSelection(.enabled)
@@ -149,4 +151,10 @@ struct EventDetailSheet: View {
         .frame(minWidth: 560, idealWidth: 640, minHeight: 560, idealHeight: 720)
         #endif
     }
+}
+
+private extension NetworkEvent {
+    /// Notes (things the app did, like a restart) get their own icon rather than a health symbol.
+    var symbol: String { note != nil ? "restart.circle.fill" : health.symbol }
+    var tint: Color { note != nil ? .blue : health.color }
 }

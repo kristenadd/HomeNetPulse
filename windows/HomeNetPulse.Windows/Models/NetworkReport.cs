@@ -150,6 +150,15 @@ namespace HomeNetPulse
                     r.Line("Most NAT sessions", string.Join(", ", n.TopHosts.Select(h => $"{NatHostName(h.IP, m)} {h.Count}")));
             }
             else if (m.NatTableError != null) r.Line("NAT sessions", "Couldn't read: " + m.NatTableError);
+            var lt = m.Latency.Trend;
+            if (lt.Summary is string summary)
+                r.Line("Gateway delay", summary + (lt.BuildingUp ? " (BUILDING UP since the last restart)" : "")
+                       + "; measured as ping to the gateway minus ping to the main AirPort, median of the last hour");
+            if (lt.RecentMs != null || lt.Spikes24h > 0)
+                r.Line($"Missed or slow ({(int)LatencyTrend.SpikeMs}+ ms) gateway pings, last 24 hours", lt.Spikes24h.ToString());
+            if (m.NextNightlyRestart is DateTime next)
+                r.Line("Nightly restart", $"On, next {Fmt.Timestamp(next)}"
+                       + (m.Settings.LastNightlyRestart is DateTime last ? $", last {Fmt.Timestamp(last)}" : ""));
             if (m.Broadband is BroadbandSummary b)
             {
                 r.Sub("Broadband");

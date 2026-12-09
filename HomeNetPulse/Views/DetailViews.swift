@@ -77,6 +77,8 @@ struct GatewayDetailView: View {
                 GatewayDeviceCard()
             }
 
+            GatewayLatencyCard()
+
             SpeedTestSection()
 
             VStack(alignment: .leading, spacing: 10) {

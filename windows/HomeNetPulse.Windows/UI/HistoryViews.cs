@@ -50,7 +50,7 @@ namespace HomeNetPulse.UI
         static FrameworkElement EventRow(Window owner, NetworkEvent e)
         {
             var row = Row(10,
-                new Border { Width = 28, Child = Icon(Glyph.ForHealth(e.Health), 18, Palette.HealthColor(e.Health)) },
+                new Border { Width = 28, Child = Icon(e.Note != null ? Glyph.Restart : Glyph.ForHealth(e.Health), 18, e.Note != null ? Palette.Accent : Palette.HealthColor(e.Health)) },
                 Flex(V(2, T(e.Title, 13, FontWeights.SemiBold, wrap: true), T(Fmt.DateTimeAbbrev(e.Date), 12, color: Palette.Secondary, tabular: true))),
                 Icon(Glyph.ChevronRight, 11, Palette.Tertiary));
             var box = Box(row, 10, new Thickness(10), B(Palette.InsetBg));
@@ -98,9 +98,9 @@ namespace HomeNetPulse.UI
                 Padding = new Thickness(0),
             };
             var content = V(16,
-                Row(12, Icon(Glyph.ForHealth(e.Health), 34, Palette.HealthColor(e.Health)),
+                Row(12, Icon(e.Note != null ? Glyph.Restart : Glyph.ForHealth(e.Health), 34, e.Note != null ? Palette.Accent : Palette.HealthColor(e.Health)),
                     Flex(V(2, T(e.Title, 18, FontWeights.Bold, wrap: true), T(Fmt.DateTimeFull(e.Date), 13, color: Palette.Secondary)))),
-                Box(changes, 12, new Thickness(12), B(Palette.CardBg), B(Palette.CardBorder, 0.7)),
+                e.Changes.Count > 0 ? Box(changes, 12, new Thickness(12), B(Palette.CardBg), B(Palette.CardBorder, 0.7)) : null,
                 Box(report, 12, new Thickness(12), B(Palette.CardBg), B(Palette.CardBorder, 0.7)));
             content.Margin = new Thickness(18);
 

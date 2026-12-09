@@ -33,6 +33,12 @@ final class AppSettings {
     /// Use Location access to read the Wi-Fi BSSID for an exact base station match.
     var useLocationForWiFi: Bool { didSet { save() } }
     var showLatencyInMenuBar: Bool { didSet { save() } }
+    /// Restart the fiber gateway every night while the app is running (needs the Device Access Code).
+    var nightlyRestartEnabled: Bool { didSet { save() } }
+    /// Minutes after midnight, local time (default 4:00 AM).
+    var nightlyRestartMinutes: Int { didSet { save() } }
+    /// When the app last started a nightly restart.
+    var lastNightlyRestart: Date? { didSet { save() } }
 
     var routerURL: String
     var routerPassword: String
@@ -53,6 +59,9 @@ final class AppSettings {
         useLocationForWiFi = defaults.bool(forKey: "useLocationForWiFi")
         showMenuBarIcon = defaults.object(forKey: "showMenuBarIcon") == nil ? true : defaults.bool(forKey: "showMenuBarIcon")
         showLatencyInMenuBar = defaults.object(forKey: "showLatencyInMenuBar") == nil ? true : defaults.bool(forKey: "showLatencyInMenuBar")
+        nightlyRestartEnabled = defaults.bool(forKey: "nightlyRestartEnabled")
+        nightlyRestartMinutes = defaults.object(forKey: "nightlyRestartMinutes") == nil ? 4 * 60 : defaults.integer(forKey: "nightlyRestartMinutes")
+        lastNightlyRestart = defaults.object(forKey: "lastNightlyRestart") as? Date
         let creds = RouterCredentialStore.load()
         routerURL = creds?.url ?? Self.defaultRouterURL
         routerPassword = creds?.password ?? ""
@@ -87,6 +96,9 @@ final class AppSettings {
         defaults.set(showMenuBarIcon, forKey: "showMenuBarIcon")
         defaults.set(useLocationForWiFi, forKey: "useLocationForWiFi")
         defaults.set(showLatencyInMenuBar, forKey: "showLatencyInMenuBar")
+        defaults.set(nightlyRestartEnabled, forKey: "nightlyRestartEnabled")
+        defaults.set(nightlyRestartMinutes, forKey: "nightlyRestartMinutes")
+        defaults.set(lastNightlyRestart, forKey: "lastNightlyRestart")
     }
 
     @discardableResult

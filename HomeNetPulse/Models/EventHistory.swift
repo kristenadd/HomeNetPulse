@@ -20,8 +20,10 @@ struct NetworkEvent: Codable, Identifiable, Equatable, Sendable {
     var changes: [HealthChange]
     /// The whole-network report (same as Copy Details) captured when the change was seen.
     var report: String
+    /// Set for things the app did rather than saw, like "Nightly gateway restart".
+    var note: String?
 
-    var title: String { changes.map(\.title).joined(separator: ", ") }
+    var title: String { note ?? changes.map(\.title).joined(separator: ", ") }
     /// Worst state any changed part moved to; good when everything recovered.
     var health: Health { changes.map(\.toHealth).max() ?? .unknown }
 }
@@ -67,6 +69,16 @@ final class EventHistory {
         }
         guard !changes.isEmpty else { return nil }
         let event = NetworkEvent(date: date, changes: changes, report: report(changes))
+        events.insert(event, at: 0)
+        if events.count > Self.maxEvents { events.removeLast(events.count - Self.maxEvents) }
+        save()
+        return event
+    }
+
+    /// Records something the app did (e.g. restarting the gateway), with the report at that moment.
+    @discardableResult
+    func note(_ text: String, at date: Date = Date(), report: String) -> NetworkEvent {
+        let event = NetworkEvent(date: date, changes: [], report: report, note: text)
         events.insert(event, at: 0)
         if events.count > Self.maxEvents { events.removeLast(events.count - Self.maxEvents) }
         save()

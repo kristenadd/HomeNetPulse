@@ -87,6 +87,8 @@ final class DashboardModel {
 
     /// Moments when a card changed health, each with the network report at the time.
     let history = EventHistory()
+    /// Ping times to the gateway and the main AirPort on every refresh, to spot the gateway slowing down.
+    var latency = GatewayLatencyLog()
 
     private var autoRefreshTask: Task<Void, Never>?
 
@@ -340,6 +342,52 @@ final class DashboardModel {
         await refreshWiFi()
         await refreshAirPortStatus()
         recordHealthChanges()
+        recordLatency()
+        checkNightlyRestart()
+    }
+
+    /// Saves this refresh's gateway and AirPort ping times with the gateway's uptime.
+    private func recordLatency() {
+        guard !rebooting, let gp = routerPing else { return }
+        if case .mismatch = verification { return }
+        let gatewayMs = gp.received > 0 ? gp.minMs : nil
+        let airportMs = mainRouter?.ping.flatMap { $0.received > 0 ? $0.minMs : nil }
+        guard gatewayMs != nil || airportMs != nil else { return }   // this device is offline, not the gateway
+        let now = Date()
+        var uptime: TimeInterval?
+        if let i = gatewayInfo, let up = i.uptime, now.timeIntervalSince(i.readAt) < 10 * 60 {
+            uptime = up + now.timeIntervalSince(i.readAt)
+        }
+        latency.record(LatencySample(date: now, gatewayMs: gatewayMs, airportMs: airportMs,
+                                     uptime: uptime, firmware: gatewayInfo?.firmware))
+    }
+
+    /// The gateway's uptime now, from the last System Information read.
+    var gatewayUptimeNow: TimeInterval? {
+        guard let i = gatewayInfo, let up = i.uptime else { return nil }
+        return up + Date().timeIntervalSince(i.readAt)
+    }
+
+    /// When the nightly restart will next run, if it's turned on.
+    var nextNightlyRestart: Date? {
+        guard settings.nightlyRestartEnabled else { return nil }
+        let cal = Calendar.current
+        let now = Date()
+        guard let today = cal.date(byAdding: .minute, value: settings.nightlyRestartMinutes, to: cal.startOfDay(for: now)) else { return nil }
+        let ranToday = settings.lastNightlyRestart.map { $0 >= today.addingTimeInterval(-NightlyRestart.window) } ?? false
+        return now < today.addingTimeInterval(NightlyRestart.window) && !ranToday ? today : cal.date(byAdding: .day, value: 1, to: today)
+    }
+
+    /// Restarts the gateway at the time set in Settings, once a night, while the app is running.
+    private func checkNightlyRestart() {
+        guard settings.nightlyRestartEnabled, !settings.routerPassword.isEmpty, !rebooting,
+              routerReachable == true else { return }
+        if case .mismatch = verification { return }
+        let now = Date()
+        guard NightlyRestart.due(now: now, minutesAfterMidnight: settings.nightlyRestartMinutes,
+                                 lastRun: settings.lastNightlyRestart, gatewayUptime: gatewayUptimeNow) != nil else { return }
+        settings.lastNightlyRestart = now
+        Task { await rebootRouter(note: "Nightly gateway restart") }
     }
 
     /// Reads every AirPort's status every five minutes, and right away when something looks unwell.
@@ -480,6 +528,8 @@ final class DashboardModel {
     private func recordHealthChanges() {
         // Another network (or a mismatch) would show up as everything changing; start over instead.
         if case .mismatch = verification { history.resetBaseline(); return }
+        // A restart we started takes everything down for a few minutes; that's not an outage.
+        if rebooting { history.resetBaseline(); return }
         var parts: [(id: String, name: String, health: Health)] = [
             ("internet", "Internet", internetHealth),
             ("gateway", "Fiber Gateway", gatewayHealth),
@@ -544,7 +594,7 @@ final class DashboardModel {
             routerError = RouterError.invalidURL.localizedDescription
             return
         }
-        async let icmp = Pinger.ping(host, count: 3)
+        async let icmp = Pinger.ping(host, count: 5)
         // broadbandstatistics.ha renders quickly (<1 s) and doubles as the web-UI reachability check.
         var start = Date()
         do {
@@ -660,16 +710,19 @@ final class DashboardModel {
         }
     }
 
-    func rebootRouter() async {
-        guard let client = routerClient else { return }
+    func rebootRouter(note: String = "Gateway restarted from HomeNet Pulse") async {
+        guard let client = routerClient, !rebooting else { return }
         rebooting = true
-        defer { rebooting = false }
+        defer { rebooting = false; history.resetBaseline() }
+        let report = NetworkReport.network(self)
         do {
             _ = try await client.restart()
         } catch {
             rebootStatus = "Reboot failed: \(error.localizedDescription)"
+            history.note("\(note) failed", report: "\(note) failed: \(error.localizedDescription)\n\n" + report)
             return
         }
+        history.note(note, report: report)
         // Watch the gateway go down and come back (a BGW restart usually takes 3–5 minutes).
         let started = Date()
         rebootStatus = "Restart requested. Waiting for the gateway to go offline…"

@@ -139,6 +139,18 @@ enum NetworkReport {
         } else if let e = m.natTableError {
             r.line("NAT sessions", "Couldn't read: \(e)")
         }
+        let t = m.latency.trend
+        if let summary = t.summary {
+            r.line("Gateway delay", summary + (t.buildingUp ? " (BUILDING UP since the last restart)" : "")
+                   + "; measured as ping to the gateway minus ping to the main AirPort, median of the last hour")
+        }
+        if t.recentMs != nil || t.spikes24h > 0 {
+            r.line("Missed or slow (\(Int(LatencyTrend.spikeMs))+ ms) gateway pings, last 24 hours", "\(t.spikes24h)")
+        }
+        if let next = m.nextNightlyRestart {
+            r.line("Nightly restart", "On, next \(timestamp(next))"
+                   + (m.settings.lastNightlyRestart.map { ", last \(timestamp($0))" } ?? ""))
+        }
         if let b = m.broadband {
             r.sub("Broadband")
             r.item("Line state", b.lineState)

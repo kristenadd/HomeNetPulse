@@ -146,6 +146,7 @@ namespace HomeNetPulse.UI
                 if (n == null && M.NatTableError != null) page.Children.Add(Caption("Couldn't read the NAT table: " + M.NatTableError));
             }
 
+            page.Children.Add(LatencyViews.Card());
             page.Children.Add(SpeedTestSection());
 
             bool running = M.DevicePings.Any(p => p.Running);

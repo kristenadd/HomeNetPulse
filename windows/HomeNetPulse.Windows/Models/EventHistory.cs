@@ -33,6 +33,8 @@ namespace HomeNetPulse
         [DataMember(Name = "changes", Order = 2)] public List<HealthChange> Changes = new List<HealthChange>();
         /// The whole-network report (same as Copy Details) captured when the change was seen.
         [DataMember(Name = "report", Order = 3)] public string Report;
+        /// Set for things the app did rather than saw, like "Nightly gateway restart".
+        [DataMember(Name = "note", Order = 4, EmitDefaultValue = false)] public string Note;
 
         public DateTime Date
         {
@@ -40,7 +42,7 @@ namespace HomeNetPulse
             set => DateText = value.ToUniversalTime().ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture);
         }
 
-        public string Title => string.Join(", ", Changes.Select(c => c.Title));
+        public string Title => Note ?? string.Join(", ", (Changes ?? new List<HealthChange>()).Select(c => c.Title));
         /// Worst state any changed part moved to; good when everything recovered.
         public Health Health => Changes.Select(c => c.ToHealth).MaxOf();
     }
@@ -82,6 +84,16 @@ namespace HomeNetPulse
             }
             if (changes.Count == 0) return null;
             var ev = new NetworkEvent { Date = at ?? DateTime.Now, Changes = changes, Report = report(changes) };
+            Events.Insert(0, ev);
+            if (Events.Count > MaxEvents) Events.RemoveRange(MaxEvents, Events.Count - MaxEvents);
+            Save();
+            return ev;
+        }
+
+        /// Records something the app did (e.g. restarting the gateway), with the report at that moment.
+        public NetworkEvent AddNote(string text, string report, DateTime? at = null)
+        {
+            var ev = new NetworkEvent { Date = at ?? DateTime.Now, Report = report, Note = text };
             Events.Insert(0, ev);
             if (Events.Count > MaxEvents) Events.RemoveRange(MaxEvents, Events.Count - MaxEvents);
             Save();

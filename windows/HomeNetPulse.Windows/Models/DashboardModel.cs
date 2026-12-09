@@ -117,6 +117,8 @@ namespace HomeNetPulse
 
         /// Moments when a card changed health, each with the network report at the time.
         public readonly EventHistory History = new EventHistory();
+        /// Ping times to the gateway and the main AirPort on every refresh, to spot the gateway slowing down.
+        public readonly GatewayLatencyLog Latency = new GatewayLatencyLog();
 
         /// Raised (on the UI thread) whenever anything above changes.
         public event Action Changed;
@@ -437,8 +439,46 @@ namespace HomeNetPulse
                 IsRefreshing = false;
                 LastRefresh = DateTime.Now;
                 RecordHealthChanges();
+                RecordLatency();
+                CheckNightlyRestart();
                 NotifyChanged();
             }
+        }
+
+        /// Saves this refresh's gateway and AirPort ping times with the gateway's uptime.
+        void RecordLatency()
+        {
+            if (Rebooting || RouterPing == null || Verification.Kind == VerificationKind.Mismatch) return;
+            var gatewayMs = RouterPing.Received > 0 ? RouterPing.MinMs : null;
+            var a = MainRouter?.Ping;
+            var airportMs = a != null && a.Received > 0 ? a.MinMs : null;
+            if (gatewayMs == null && airportMs == null) return;   // this PC is offline, not the gateway
+            Latency.Record(new LatencySample
+            {
+                Date = DateTime.Now, GatewayMs = gatewayMs, AirPortMs = airportMs,
+                Uptime = GatewayUptimeNow, Firmware = GatewayInfo?.Firmware,
+            });
+        }
+
+        /// The gateway's uptime now, from the last System Information read (if recent).
+        public double? GatewayUptimeNow =>
+            GatewayInfo?.Uptime is double up && (DateTime.Now - GatewayInfo.ReadAt).TotalMinutes < 10
+                ? up + (DateTime.Now - GatewayInfo.ReadAt).TotalSeconds : (double?)null;
+
+        /// When the nightly restart will next run, if it's turned on.
+        public DateTime? NextNightlyRestart => Settings.NightlyRestartEnabled
+            ? NightlyRestart.Next(DateTime.Now, Settings.NightlyRestartMinutes, Settings.LastNightlyRestart) : (DateTime?)null;
+
+        /// Restarts the gateway at the time set in Settings, once a night, while the app is running.
+        void CheckNightlyRestart()
+        {
+            if (!Settings.NightlyRestartEnabled || string.IsNullOrEmpty(Settings.RouterPassword) || Rebooting
+                || RouterReachable != true || Verification.Kind == VerificationKind.Mismatch) return;
+            var now = DateTime.Now;
+            if (NightlyRestart.Due(now, Settings.NightlyRestartMinutes, Settings.LastNightlyRestart, GatewayUptimeNow) == null) return;
+            Settings.LastNightlyRestart = now;
+            Settings.Save();
+            _ = RebootRouter("Nightly gateway restart");
         }
 
         async Task ProbeAirPorts()
@@ -547,6 +587,8 @@ namespace HomeNetPulse
         {
             // Another network (or a mismatch) would show up as everything changing; start over instead.
             if (Verification.Kind == VerificationKind.Mismatch) { History.ResetBaseline(); return; }
+            // A restart we started takes everything down for a few minutes; that's not an outage.
+            if (Rebooting) { History.ResetBaseline(); return; }
             var parts = new List<(string, string, Health)>
             {
                 ("internet", "Internet", InternetHealth),
@@ -627,7 +669,7 @@ namespace HomeNetPulse
                 NotifyChanged();
                 return;
             }
-            var icmp = Pinger.Ping(host, 3);
+            var icmp = Pinger.Ping(host, 5);
             // broadbandstatistics.ha renders quickly (<1 s) and doubles as the web-UI reachability check.
             var start = DateTime.Now;
             try
@@ -784,20 +826,23 @@ namespace HomeNetPulse
             }
         }
 
-        public async Task RebootRouter()
+        public async Task RebootRouter(string note = "Gateway restarted from HomeNet Pulse")
         {
             var client = Client;
-            if (client == null) return;
+            if (client == null || Rebooting) return;
             Rebooting = true;
             NotifyChanged();
             try
             {
+                var report = NetworkReport.Network(this);
                 try { await client.Restart(); }
                 catch (Exception e)
                 {
                     RebootStatus = "Reboot failed: " + e.Message;
+                    History.AddNote(note + " failed", $"{note} failed: {e.Message}\n\n" + report);
                     return;
                 }
+                History.AddNote(note, report);
                 // Watch the gateway go down and come back (a BGW restart usually takes 3–5 minutes).
                 var started = DateTime.Now;
                 RebootStatus = "Restart requested. Waiting for the gateway to go offline…";
@@ -837,6 +882,7 @@ namespace HomeNetPulse
             finally
             {
                 Rebooting = false;
+                History.ResetBaseline();
                 NotifyChanged();
             }
         }

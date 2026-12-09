@@ -27,6 +27,9 @@ namespace HomeNetPulse
             [DataMember(Name = "showLatencyInMenuBar")] public bool? ShowLatencyInTray;
             [DataMember(Name = "automaticallyCheckForUpdates")] public bool? AutoCheckUpdates;
             [DataMember(Name = "lastUpdateCheck")] public string LastUpdateCheck;
+            [DataMember(Name = "nightlyRestartEnabled")] public bool NightlyRestartEnabled;
+            [DataMember(Name = "nightlyRestartMinutes")] public int? NightlyRestartMinutes;
+            [DataMember(Name = "lastNightlyRestart")] public string LastNightlyRestart;
         }
 
         public List<string> PingTargets;
@@ -45,6 +48,12 @@ namespace HomeNetPulse
         public bool ShowLatencyInTray;
         public bool AutoCheckUpdates;
         public DateTime? LastUpdateCheck;
+        /// Restart the fiber gateway every night while the app is running (needs the Device Access Code).
+        public bool NightlyRestartEnabled;
+        /// Minutes after midnight, local time (default 4:00 AM).
+        public int NightlyRestartMinutes;
+        /// When the app last started a nightly restart.
+        public DateTime? LastNightlyRestart;
 
         public string RouterURL;
         public string RouterPassword;
@@ -70,6 +79,9 @@ namespace HomeNetPulse
             ShowLatencyInTray = s.ShowLatencyInTray ?? true;
             AutoCheckUpdates = s.AutoCheckUpdates ?? true;
             LastUpdateCheck = DateTime.TryParse(s.LastUpdateCheck, null, System.Globalization.DateTimeStyles.RoundtripKind, out var d) ? d : (DateTime?)null;
+            NightlyRestartEnabled = s.NightlyRestartEnabled;
+            NightlyRestartMinutes = s.NightlyRestartMinutes ?? 4 * 60;
+            LastNightlyRestart = DateTime.TryParse(s.LastNightlyRestart, null, System.Globalization.DateTimeStyles.RoundtripKind, out var n) ? n.ToLocalTime() : (DateTime?)null;
             var creds = RouterCredentialStore.Load();
             RouterURL = creds?.Url ?? DefaultRouterURL;
             RouterPassword = creds?.Password ?? "";
@@ -93,6 +105,9 @@ namespace HomeNetPulse
                     ShowLatencyInTray = ShowLatencyInTray,
                     AutoCheckUpdates = AutoCheckUpdates,
                     LastUpdateCheck = LastUpdateCheck?.ToString("o"),
+                    NightlyRestartEnabled = NightlyRestartEnabled,
+                    NightlyRestartMinutes = NightlyRestartMinutes,
+                    LastNightlyRestart = LastNightlyRestart?.ToUniversalTime().ToString("o"),
                 });
             }
             catch (Exception e) { System.Diagnostics.Debug.WriteLine("Couldn't save settings: " + e); }

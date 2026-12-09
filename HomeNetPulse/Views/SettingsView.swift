@@ -47,6 +47,34 @@ struct SettingsView: View {
                 Text("The Device Access Code is printed on the gateway's label. It is stored only in this device's Keychain.")
             }
 
+            #if os(macOS)
+            Section {
+                Toggle("Restart the gateway every night", isOn: $settings.nightlyRestartEnabled)
+                    .disabled(settings.routerPassword.isEmpty)
+                DatePicker("Time", selection: Binding(
+                    get: {
+                        Calendar.current.date(byAdding: .minute, value: settings.nightlyRestartMinutes,
+                                              to: Calendar.current.startOfDay(for: Date())) ?? Date()
+                    },
+                    set: { d in
+                        let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+                        settings.nightlyRestartMinutes = (c.hour ?? 4) * 60 + (c.minute ?? 0)
+                    }), displayedComponents: .hourAndMinute)
+                    .disabled(!settings.nightlyRestartEnabled)
+                if let next = model.nextNightlyRestart {
+                    Text("Next restart: \(next.formatted(date: .abbreviated, time: .shortened))"
+                         + (settings.lastNightlyRestart.map { ". Last: \($0.formatted(date: .abbreviated, time: .shortened))" } ?? ""))
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Nightly Gateway Restart")
+            } footer: {
+                Text(settings.routerPassword.isEmpty
+                     ? "Add the Device Access Code above to turn this on."
+                     : "A workaround for gateways that slow down a day or so after each restart. Runs only while HomeNet Pulse is open and this Mac is awake, and within an hour of the set time. It's skipped if the gateway restarted in the last 2 hours. The network is offline for about 3–5 minutes. Each restart is saved in History.")
+            }
+            #endif
+
             Section {
                 SecureField("Base Station Password", text: $airportPassword)
                     .onSubmit(saveAirPortPassword)

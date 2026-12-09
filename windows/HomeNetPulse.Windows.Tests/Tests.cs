@@ -58,6 +58,8 @@ static class Tests
             ("AirPortProblemsRadiosLog", AirPortProblemsRadiosLog),
             ("ConfirmedBackhaul", ConfirmedBackhaul),
             ("DeviceConnection", DeviceConnectionTest),
+            ("GatewayLatency", GatewayLatencyTest),
+            ("NightlyRestartDue", NightlyRestartDue),
         };
         foreach (var (name, test) in tests)
         {
@@ -592,5 +594,79 @@ static class Tests
         model.LanDevices = new List<LANDevice> { phone, tv, noMac };
         Seq(new[] { "192.168.1.20" }, model.WiFiDevices(main).Select(d => d.IP), "main's Wi-Fi devices");
         Seq(new[] { "192.168.1.50" }, model.WiFiDevices(tc).Select(d => d.IP), "TC's Wi-Fi devices (by lease)");
+    }
+
+    static List<LatencySample> LatencySamples(DateTime restart, double fromHours, double toHours, Func<double, double?> extra)
+    {
+        var list = new List<LatencySample>();
+        for (double minute = fromHours * 60; minute < toHours * 60; minute++)
+        {
+            var e = extra(minute / 60);
+            list.Add(new LatencySample { Date = restart.AddMinutes(minute), GatewayMs = e.HasValue ? 4 + e.Value : (double?)null, AirPortMs = 4, Uptime = minute * 60, Firmware = "6.40.4" });
+        }
+        return list;
+    }
+
+    static void GatewayLatencyTest()
+    {
+        var restart = new DateTime(2027, 1, 15, 8, 0, 0, DateTimeKind.Local);
+        var s = new LatencySample { Date = restart, GatewayMs = 5.2, AirPortMs = 4.0, Uptime = 60 };
+        Near(1.2, s.ExtraMs, "extra");
+        True(!s.IsSpike, "not a spike");
+        True(new LatencySample { Date = restart, AirPortMs = 4 }.IsSpike, "missed ping is a spike");
+        True(new LatencySample { Date = restart, GatewayMs = 250, AirPortMs = 4 }.IsSpike, "slow ping is a spike");
+        True(!new LatencySample { Date = restart }.IsSpike, "this device offline isn't a spike");
+
+        var all = LatencySamples(restart, 0, 40, h => 0.3 + h * 0.05);
+        var t = new LatencyTrend(all, all[all.Count - 1].Date);
+        Eq(restart, t.LastRestart, "last restart");
+        True(Math.Abs(t.BaselineMs.Value - 0.35) < 0.05, "baseline");
+        True(Math.Abs(t.RecentMs.Value - 2.27) < 0.05, "recent");
+        True(t.BuildingUp, "building up");
+        Eq("Gateway adds 2.3 ms (0.3 ms after its last restart)", t.Summary, "summary");
+
+        var steady = LatencySamples(restart, 0, 10, _ => 0.5);
+        steady[300].GatewayMs = null;
+        steady[400].GatewayMs = 900;
+        var st = new LatencyTrend(steady, steady[steady.Count - 1].Date);
+        True(!st.BuildingUp, "steady");
+        Eq(2, st.Spikes24h, "spikes");
+
+        var second = restart.AddHours(30);
+        var two = LatencySamples(restart, 0, 30, _ => 0.5);
+        two[10].Uptime += 1.4;
+        two.AddRange(LatencySamples(second, 0, 3, _ => 0.4));
+        var tt = new LatencyTrend(two, two[two.Count - 1].Date);
+        Seq(new[] { restart, second }, tt.Restarts, "restarts grouped");
+        Near(0.4, tt.BaselineMs, "baseline after the second restart");
+
+        // Same file format as the Mac: seconds since 1970, nulls left out.
+        var json = Json.Stringify(new List<LatencySample> { new LatencySample { Date = restart, AirPortMs = 4, Uptime = 60 } });
+        True(json.Contains("\"date\":") && !json.Contains("gatewayMs"), "json shape: " + json);
+        var back = Json.Parse<List<LatencySample>>(json);
+        Eq(restart, back[0].Date, "json round trip");
+
+        var log = new GatewayLatencyLog(null);
+        log.Record(new LatencySample { Date = restart, GatewayMs = 1, AirPortMs = 1 });
+        log.Record(new LatencySample { Date = restart + GatewayLatencyLog.MaxAge + TimeSpan.FromMinutes(1), GatewayMs = 1, AirPortMs = 1 });
+        Eq(1, log.Samples.Count, "keeps two weeks");
+    }
+
+    static void NightlyRestartDue()
+    {
+        var day = new DateTime(2026, 12, 10);
+        DateTime At(int h, int m) => day.AddMinutes(h * 60 + m);
+        const int four = 4 * 60;
+        const double up = 30 * 3600;
+        Eq(null, NightlyRestart.Due(At(3, 59), four, null, up), "before");
+        Eq(At(4, 0), NightlyRestart.Due(At(4, 0), four, null, up), "on time");
+        Eq(At(4, 0), NightlyRestart.Due(At(4, 40), four, null, up), "woke at 4:40");
+        Eq(null, NightlyRestart.Due(At(5, 1), four, null, up), "too late");
+        Eq(null, NightlyRestart.Due(At(4, 10), four, At(4, 0), up), "already ran");
+        True(NightlyRestart.Due(At(4, 10), four, At(4, 0).AddDays(-1), up) != null, "ran last night");
+        Eq(null, NightlyRestart.Due(At(4, 10), four, null, 600), "restarted recently");
+        Eq(At(4, 0), NightlyRestart.Next(At(1, 0), four, null), "next tonight");
+        Eq(At(4, 0).AddDays(1), NightlyRestart.Next(At(4, 30), four, At(4, 0)), "next tomorrow after running");
+        Eq(At(4, 0).AddDays(1), NightlyRestart.Next(At(12, 0), four, null), "next tomorrow after the window");
     }
 }

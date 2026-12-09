@@ -92,7 +92,7 @@ namespace HomeNetPulse.UI
             Background = B(Palette.WindowBg);
             foreach (var c in new Control[] { _url, _password, _airportPassword, _newTarget, _newHost }) DetachControl(c);
             var offset = _scroll.VerticalOffset;
-            var page = V(22, Gateway(), AirPort(), PingTargets(), DnsHostnames(), WindowsSection(), WiFi(), Refresh(), Trusted(), About());
+            var page = V(22, Gateway(), Nightly(), AirPort(), PingTargets(), DnsHostnames(), WindowsSection(), WiFi(), Refresh(), Trusted(), About());
             page.Margin = new Thickness(20, 18, 20, 24);
             _scroll.Content = page;
             _scroll.ScrollToVerticalOffset(offset);
@@ -245,6 +245,31 @@ namespace HomeNetPulse.UI
             return Section("Wi-Fi Connection",
                 "HomeNet Pulse shows a Connected badge on the base station this PC uses by matching its Wi-Fi channel. The exact match also compares the access point address (BSSID), which Windows only reveals to apps when Location access is on. Your location is never read, stored or sent.",
                 rows.ToArray());
+        }
+
+        FrameworkElement Nightly()
+        {
+            bool hasCode = S.RouterPassword.Length > 0;
+            var time = new ComboBox { MinWidth = 120, IsEnabled = hasCode && S.NightlyRestartEnabled };
+            for (int m = 0; m < 24 * 60; m += 30)
+                time.Items.Add(new ComboBoxItem { Content = NightlyRestart.TimeText(m), Tag = m });
+            if (S.NightlyRestartMinutes % 30 != 0)
+                time.Items.Add(new ComboBoxItem { Content = NightlyRestart.TimeText(S.NightlyRestartMinutes), Tag = S.NightlyRestartMinutes });
+            time.SelectedItem = time.Items.Cast<ComboBoxItem>().First(i => (int)i.Tag == S.NightlyRestartMinutes);
+            time.SelectionChanged += (_, __) =>
+            {
+                if (time.SelectedItem is ComboBoxItem i) { S.NightlyRestartMinutes = (int)i.Tag; S.Save(); Renderer.Now(); }
+            };
+            var rows = new List<UIElement>
+            {
+                Switch("Restart the gateway every night", S.NightlyRestartEnabled, on => { S.NightlyRestartEnabled = on; S.Save(); Renderer.Now(); }, enabled: hasCode),
+                Row(12, Flex(T("Time", 13.5)), time),
+            };
+            if (M.NextNightlyRestart is DateTime next)
+                rows.Add(Caption($"Next restart: {Fmt.DateTimeAbbrev(next)}" + (S.LastNightlyRestart is DateTime last ? $". Last: {Fmt.DateTimeAbbrev(last)}" : "")));
+            return Section("Nightly Gateway Restart", hasCode
+                ? "A workaround for gateways that slow down a day or so after each restart. Runs only while HomeNet Pulse is open and this PC is awake, and within an hour of the set time. It's skipped if the gateway restarted in the last 2 hours. The network is offline for about 3–5 minutes. Each restart is saved in History."
+                : "Add the Device Access Code above to turn this on.", rows.ToArray());
         }
 
         FrameworkElement Refresh() => Section("Refresh", null,
