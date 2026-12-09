@@ -10,7 +10,9 @@ A native SwiftUI app for **macOS and iOS** that keeps an eye on a home network b
 - **Fiber gateway health**: checks the gateway's web UI response time and ping, and parses `cgi-bin/broadbandstatistics.ha` for line state, link speed, PON status, WAN IP, the ISP gateway, ISP DNS and error/drop counters.
 - **Ping from the gateway**: uses `cgi-bin/diag.ha` to have the gateway itself ping the ISP gateway, the ISP DNS servers and your internet targets. That tells you whether a problem is on your Wi-Fi or upstream at the ISP.
 - **Reboot**: restarts the gateway through `cgi-bin/restart.ha`, after asking you to confirm. The button is highlighted when the internet is unreachable.
-- **Keychain**: the router URL and Device Access Code are stored in the Keychain (this device only).
+- **Gateway device info**: model, firmware and uptime from `cgi-bin/sysinfo.ha`, and tracked connections from `cgi-bin/nattable.ha` (needs the access code).
+- **Main AirPort status** (optional): with the base station password, reads the AirPort's uptime, DHCP pool use, its own problem list, connected Wi-Fi clients and weak signals, and its system log over the admin protocol (port 5009). Read-only: the app never changes AirPort settings. History events keep the AirPort's log from the moment of the change, since the AirPort only holds about half an hour of it.
+- **Keychain**: the router URL, Device Access Code and AirPort password are stored in the Keychain (this device only).
 
 ## Windows
 

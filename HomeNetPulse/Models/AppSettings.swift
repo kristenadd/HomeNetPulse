@@ -36,6 +36,8 @@ final class AppSettings {
 
     var routerURL: String
     var routerPassword: String
+    /// The main AirPort's base station password, for reading its DHCP leases and uptime.
+    var airportPassword: String
 
     private let defaults = UserDefaults.standard
 
@@ -54,6 +56,7 @@ final class AppSettings {
         let creds = RouterCredentialStore.load()
         routerURL = creds?.url ?? Self.defaultRouterURL
         routerPassword = creds?.password ?? ""
+        airportPassword = AirPortPasswordStore.load() ?? ""
     }
 
     /// The app used to be sandboxed; its preferences lived in its container. Copy them once.
@@ -93,6 +96,12 @@ final class AppSettings {
         routerURL = trimmed
         routerPassword = password
         return RouterCredentialStore.save(.init(url: trimmed, password: password))
+    }
+
+    @discardableResult
+    func saveAirPortPassword(_ password: String) -> OSStatus {
+        airportPassword = password
+        return AirPortPasswordStore.save(password)
     }
 
     var routerBaseURL: URL? {

@@ -189,6 +189,8 @@ struct BaseStationDetail: View {
                 }
             }
 
+            if isMain { AirPortStatusCard() }
+
             DetailCard(title: "Role", systemImage: "point.3.connected.trianglepath.dotted") {
                 HStack {
                     Text(isMain ? "Main router" : "Extender").font(.callout.weight(.medium))
@@ -712,6 +714,57 @@ private struct GatewayDeviceCard: View {
         }
         if let e = model.natTableError, n == nil {
             Text("Couldn't read the NAT table: \(e)").font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Uptime and DHCP pool use, read from the main AirPort with its base station password.
+private struct AirPortStatusCard: View {
+    @Environment(DashboardModel.self) private var model
+    @Environment(AppSettings.self) private var settings
+
+    var body: some View {
+        if let a = model.airportStatus {
+            DetailCard(title: "Status", systemImage: "cpu") {
+                DetailRow(key: "Up for", value: a.uptimeText, mono: false)
+                DetailRow(key: "Last restart", value: a.lastRestart?.formatted(date: .abbreviated, time: .shortened), mono: false)
+                DetailRow(key: "DHCP pool", value: a.poolSummary, mono: false,
+                          tint: a.poolNearlyFull ? .red : nil)
+                DetailRow(key: "DHCP range", value: a.rangeStart.flatMap { s in a.rangeEnd.map { "\(s) – \($0)" } })
+                DetailRow(key: "Lease time", value: a.leaseTime.map(NetworkReport.durationText), mono: false)
+                DetailRow(key: "Reservations", value: "\(a.reservations)")
+                DetailRow(key: "Problems", value: a.problems.isEmpty ? "None" : a.problems.joined(separator: "; "),
+                          mono: false, tint: a.problems.isEmpty ? .green : .red)
+                if let w = a.wirelessSummary {
+                    DetailRow(key: "Wi-Fi clients", value: "\(a.wirelessClientCount) (\(w))", mono: false)
+                }
+                DetailRow(key: "Weak signal", value: a.radios.isEmpty ? nil : "\(a.weakClients.count)", mono: false,
+                          tint: a.weakClients.isEmpty ? nil : .orange, last: a.weakClients.isEmpty)
+                if !a.weakClients.isEmpty {
+                    ForEach(Array(a.weakClients.prefix(8).enumerated()), id: \.offset) { i, c in
+                        DetailRow(key: a.hostname(forMAC: c.mac) ?? c.mac,
+                                  value: [c.rssi.map { "\($0) dBm" }, c.txRateMbps.map { "\($0) Mbps" }].compactMap { $0 }.joined(separator: " · "),
+                                  tint: .orange, last: i == min(8, a.weakClients.count) - 1)
+                    }
+                }
+            }
+            if !a.meaningfulLog.isEmpty {
+                DisclosureGroup("AirPort system log (\(a.meaningfulLog.count) lines)") {
+                    Text(a.meaningfulLog.suffix(60).joined(separator: "\n"))
+                        .font(.caption2.monospaced())
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(10)
+                        .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 10))
+                }
+                .font(.subheadline)
+            }
+        } else if let e = model.airportStatusError {
+            Label("Couldn't read the AirPort's status: \(e)", systemImage: "exclamationmark.triangle.fill")
+                .font(.caption).foregroundStyle(.orange)
+        } else if settings.airportPassword.isEmpty {
+            Text("Add the AirPort's base station password in Settings to see its uptime and DHCP leases.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

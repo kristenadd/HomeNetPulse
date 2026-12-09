@@ -34,7 +34,14 @@ enum NetworkReport {
         r.title("Network change: \(changes.map(\.title).joined(separator: ", "))")
         for c in changes { r.line(c.component, "\(c.fromHealth.label) → \(c.toHealth.label)") }
         r.blank()
-        return r.text + network(m)
+        var text = r.text + network(m)
+        // The AirPort's log only covers about half an hour, so keep it with the event.
+        if let a = m.airportStatus, !a.meaningfulLog.isEmpty {
+            var l = Report()
+            l.section("Main AirPort system log (last \(min(80, a.meaningfulLog.count)) lines, AirPort's local time; DHCP renewal details left out)")
+            text += l.text + a.meaningfulLog.suffix(80).joined(separator: "\n") + "\n"
+        }
+        return text
     }
 
     static func internet(_ m: DashboardModel) -> String {
@@ -195,6 +202,28 @@ enum NetworkReport {
         r.line("Ethernet MAC", s.ethernetMAC)
         r.line("Wireless MAC", s.wirelessMAC)
         r.line("This device is connected to it", m.isConnected(s) ? "Yes" : "No")
+        if isMain, let a = m.airportStatus {
+            r.sub("Status read from the AirPort (\(timestamp(a.readAt)))")
+            r.item("Firmware (reported)", a.firmware)
+            if let up = a.uptimeText {
+                r.item("Up for", up + (a.lastRestart.map { " (last restarted \(timestamp($0)))" } ?? ""))
+            }
+            r.item("DHCP pool", a.poolSummary.map { $0 + (a.poolNearlyFull ? " (NEARLY FULL: new devices may not get an address)" : "") })
+            r.item("DHCP range", a.rangeStart.flatMap { start in a.rangeEnd.map { "\(start) – \($0)" } })
+            r.item("Lease time", a.leaseTime.map(durationText))
+            r.item("Reservations", "\(a.reservations)")
+            r.item("Problems reported by the AirPort", a.problems.isEmpty ? "None" : a.problems.joined(separator: "; "))
+            if let w = a.wirelessSummary {
+                r.item("Wi-Fi clients", "\(a.wirelessClientCount) (\(w))")
+                let weak = a.weakClients
+                r.item("Weak Wi-Fi signal (≤ \(AirPortStatus.weakSignal) dBm)", weak.isEmpty ? "None" : weak.map { c in
+                    "\(a.hostname(forMAC: c.mac) ?? c.mac) \(c.rssi.map { "\($0) dBm" } ?? "")"
+                        + (c.txRateMbps.map { ", \($0) Mbps" } ?? "")
+                }.joined(separator: "; "))
+            }
+        } else if isMain, let e = m.airportStatusError {
+            r.line("AirPort status", "Couldn't read: \(e)")
+        }
         r.line("Bonjour TXT", s.txt.keys.sorted().map { "\($0)=\(s.txt[$0] ?? "")" }.joined(separator: ", ").nilIfEmpty)
         r.blank()
     }
@@ -242,6 +271,14 @@ enum NetworkReport {
         if ip == m.settings.routerBaseURL?.host() || ip == "192.168.254.254" { return "\(ip) (the gateway itself)" }
         if ip.hasPrefix("192.168.0.") { return "\(ip) (on the gateway's own network)" }
         return ip
+    }
+
+    static func durationText(_ t: TimeInterval) -> String {
+        let f = DateComponentsFormatter()
+        f.unitsStyle = .full
+        f.maximumUnitCount = 2
+        f.allowedUnits = [.day, .hour, .minute]
+        return f.string(from: t) ?? "\(Int(t)) s"
     }
 
     static func pingText(_ p: PingResult) -> String {

@@ -45,6 +45,10 @@ final class DashboardModel {
     /// NAT session count (cgi-bin/nattable.ha); read every few minutes and whenever the gateway looks unwell.
     var natTable: NATTableSummary?
     var natTableError: String?
+    /// The main AirPort's uptime and DHCP leases (admin port 5009, needs its password).
+    var airportStatus: AirPortStatus?
+    var airportStatusError: String?
+    private var airportStatusFor: String?
     var routerError: String?
     var devicePings: [DevicePing] = []
     var isRefreshing = false
@@ -329,7 +333,27 @@ final class DashboardModel {
         // DNS last: it needs the router's address and the ISP's DNS servers found above.
         await refreshDNS()
         await refreshWiFi()
+        await refreshAirPortStatus()
         recordHealthChanges()
+    }
+
+    /// Reads the main AirPort's status every five minutes, and right away when something looks unwell.
+    func refreshAirPortStatus(force: Bool = false) async {
+        let password = settings.airportPassword
+        guard let host = mainRouter?.ipAddress, !password.isEmpty else {
+            airportStatus = nil; airportStatusError = nil; airportStatusFor = nil
+            return
+        }
+        let stale = airportStatus.map { Date().timeIntervalSince($0.readAt) > 5 * 60 } ?? true
+        guard force || stale || airportStatusFor != host || overallHealth >= .degraded else { return }
+        do {
+            airportStatus = try await AirPortAdmin.status(host: host, password: password)
+            airportStatusError = nil
+        } catch {
+            airportStatus = nil
+            airportStatusError = error.localizedDescription
+        }
+        airportStatusFor = host
     }
 
     /// Adds a history event when any card's health differs from the last refresh.

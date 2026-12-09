@@ -12,6 +12,8 @@ struct SettingsView: View {
     @State private var newTarget = ""
     @State private var newHostname = ""
     @State private var saveMessage: (ok: Bool, text: String)?
+    @State private var airportPassword = ""
+    @State private var airportMessage: (ok: Bool, text: String)?
 
     var body: some View {
         @Bindable var settings = settings
@@ -43,6 +45,27 @@ struct SettingsView: View {
                 Text("Fiber Gateway")
             } footer: {
                 Text("The Device Access Code is printed on the gateway's label. It is stored only in this device's Keychain.")
+            }
+
+            Section {
+                SecureField("Base Station Password", text: $airportPassword)
+                    .onSubmit(saveAirPortPassword)
+                HStack {
+                    if let airportMessage {
+                        Label(airportMessage.text, systemImage: airportMessage.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
+                            .font(.caption).foregroundStyle(airportMessage.ok ? .green : .red)
+                    } else if !settings.airportPassword.isEmpty && airportPassword == settings.airportPassword {
+                        Label("Password saved in Keychain", systemImage: "key.fill")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("Save", action: saveAirPortPassword)
+                        .disabled(airportPassword == settings.airportPassword)
+                }
+            } header: {
+                Text("AirPort Base Station")
+            } footer: {
+                Text("Optional. The password you use in AirPort Utility for \(model.mainRouter?.name ?? "your main AirPort"). With it, HomeNet Pulse reads the AirPort's uptime and DHCP leases (read-only; it never changes settings). Stored only in this device's Keychain.")
             }
 
             Section("Internet Ping Targets") {
@@ -184,9 +207,13 @@ struct SettingsView: View {
         .onAppear {
             routerURL = settings.routerURL
             password = settings.routerPassword
+            airportPassword = settings.airportPassword
         }
         // Never lose a typed access code: save when the sheet / window closes.
-        .onDisappear { if hasUnsavedCredentials { performSave() } }
+        .onDisappear {
+            if hasUnsavedCredentials { performSave() }
+            if airportPassword != settings.airportPassword { performAirPortSave() }
+        }
     }
 
     private var hasUnsavedCredentials: Bool {
@@ -200,6 +227,29 @@ struct SettingsView: View {
         NSApp.keyWindow?.makeFirstResponder(nil)
         #endif
         DispatchQueue.main.async { performSave() }
+    }
+
+    private func saveAirPortPassword() {
+        #if os(macOS)
+        NSApp.keyWindow?.makeFirstResponder(nil)
+        #endif
+        DispatchQueue.main.async { performAirPortSave() }
+    }
+
+    private func performAirPortSave() {
+        airportPassword = airportPassword.trimmingCharacters(in: .newlines)
+        let status = settings.saveAirPortPassword(airportPassword)
+        guard status == errSecSuccess else {
+            airportMessage = (false, "Keychain error \(status): \(SecCopyErrorMessageString(status, nil) as String? ?? "unknown")")
+            return
+        }
+        airportMessage = (true, airportPassword.isEmpty ? "Removed" : "Saved. Checking…")
+        Task {
+            await model.refreshAirPortStatus(force: true)
+            if airportPassword.isEmpty { return }
+            if let e = model.airportStatusError { airportMessage = (false, e) }
+            else if model.airportStatus != nil { airportMessage = (true, "Saved. The AirPort accepted it.") }
+        }
     }
 
     private func performSave() {
