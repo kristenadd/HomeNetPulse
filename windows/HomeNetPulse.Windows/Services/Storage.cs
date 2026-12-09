@@ -145,6 +145,56 @@ namespace HomeNetPulse
         }
 
         public static void Delete() => CredDeleteW(Target, CRED_TYPE_GENERIC, 0);
+
+        /// A generic credential's secret as text, or null.
+        internal static string ReadText(string target)
+        {
+            if (!CredReadW(target, CRED_TYPE_GENERIC, 0, out var ptr)) return null;
+            try
+            {
+                var cred = (CREDENTIAL)Marshal.PtrToStructure(ptr, typeof(CREDENTIAL));
+                if (cred.CredentialBlobSize == 0) return null;
+                var bytes = new byte[cred.CredentialBlobSize];
+                Marshal.Copy(cred.CredentialBlob, bytes, 0, bytes.Length);
+                return Encoding.UTF8.GetString(bytes);
+            }
+            finally { CredFree(ptr); }
+        }
+
+        /// Saves a generic credential (this PC only), or deletes it when text is empty. Null on success.
+        internal static string WriteText(string target, string text, string comment, string user)
+        {
+            if (string.IsNullOrEmpty(text)) { CredDeleteW(target, CRED_TYPE_GENERIC, 0); return null; }
+            var bytes = Encoding.UTF8.GetBytes(text);
+            var blob = Marshal.AllocHGlobal(bytes.Length);
+            try
+            {
+                Marshal.Copy(bytes, 0, blob, bytes.Length);
+                var cred = new CREDENTIAL
+                {
+                    Type = CRED_TYPE_GENERIC,
+                    TargetName = target,
+                    Comment = comment,
+                    CredentialBlobSize = bytes.Length,
+                    CredentialBlob = blob,
+                    Persist = CRED_PERSIST_LOCAL_MACHINE,
+                    UserName = user,
+                };
+                if (CredWriteW(ref cred, 0)) return null;
+                int err = Marshal.GetLastWin32Error();
+                return $"Credential Manager error {err}: {new Win32Exception(err).Message}";
+            }
+            finally { Marshal.FreeHGlobal(blob); }
+        }
+    }
+
+    /// The main AirPort's base station password (the one AirPort Utility asks for), in Credential Manager.
+    public static class AirPortPasswordStore
+    {
+        static string Target => AppInfo.AppID + ".airport";
+        public static string Load() => RouterCredentialStore.ReadText(Target);
+        /// Saves the password, or deletes it when empty. Returns null on success, else an error message.
+        public static string Save(string password) => RouterCredentialStore.WriteText(Target, password, "HomeNet Pulse AirPort", "airport");
     }
 
     /// "Launch at login" through the current user's Run key.

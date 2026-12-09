@@ -242,4 +242,68 @@ final class ParserTests: XCTestCase {
         XCTAssertEqual(station("TC", "36", "6").backhaul(to: main), .possiblyWireless(band: "2.4 GHz"))
         XCTAssertNil(station("TC", nil, nil).backhaul(to: main))
     }
+
+    @MainActor
+    func testConfirmedBackhaul() {
+        let main = BaseStation(name: "Main", txt: ["waMA": "88-1F-A1-28-58-6B", "raMA": "88-1F-A1-30-57-6F", "raCh": "149"],
+                               ipAddress: "192.168.1.1")
+        let tc = BaseStation(name: "TC", txt: ["waMA": "4C-32-75-C3-95-B6", "raMA": "4C-32-75-C6-80-0D",
+                                               "raM2": "4C-32-75-C6-80-0C", "raCh": "149"], ipAddress: "192.168.1.191")
+        XCTAssertTrue(tc.isClient("4C:32:75:C6:80:0D"))
+        XCTAssertTrue(tc.isClient("4c:32:75:c6:80:0f"))      // another interface on the same radio
+        XCTAssertFalse(tc.isClient("4c:32:75:c6:81:0d"))
+        XCTAssertFalse(tc.isClient("88:1f:a1:30:57:6f"))
+
+        let model = DashboardModel(settings: AppSettings())
+        model.baseStations = [main, tc]
+        guard model.mainRouter?.id == main.id else { return }   // a saved main-router choice on this Mac wins
+        // Nothing read: inferred from channels.
+        XCTAssertEqual(model.backhaul(of: tc), .possiblyWireless(band: "5 GHz"))
+        XCTAssertNil(model.backhaul(of: main))
+        // The main AirPort's client list doesn't include the Time Capsule: confirmed wired.
+        var mainStatus = AirPortStatus()
+        mainStatus.radios = [.init(name: "wlan0", clients: [.init(mac: "aa:bb:cc:dd:ee:ff", rssi: -50, txRateMbps: 866, phyMode: "802.11a/n/ac")])]
+        model.airportStatuses[main.id] = mainStatus
+        XCTAssertEqual(model.backhaul(of: tc), .confirmedEthernet(checked: ["Main"]))
+        XCTAssertEqual(model.backhaul(of: tc)?.label, "Ethernet")
+        // ...and when it does, confirmed wireless with the link's details.
+        mainStatus.radios[0].clients.append(.init(mac: "4c:32:75:c6:80:0e", rssi: -78, txRateMbps: 351, phyMode: "802.11a/n/ac"))
+        model.airportStatuses[main.id] = mainStatus
+        XCTAssertEqual(model.backhaul(of: tc), .wireless(via: "Main", band: "5 GHz", rssi: -78, rateMbps: 351))
+        XCTAssertEqual(model.backhaul(of: tc)?.label, "Wireless (5 GHz, -78 dBm, 351 Mbps)")
+        XCTAssertTrue(model.backhaul(of: tc)?.explanation.contains("weak") == true)
+    }
+
+    @MainActor
+    func testDeviceConnection() {
+        let main = BaseStation(name: "Main", txt: ["waMA": "88-1F-A1-28-58-6B"], ipAddress: "192.168.1.1")
+        let tc = BaseStation(name: "TC", txt: ["waMA": "4C-32-75-C3-95-B6"], ipAddress: "192.168.1.191")
+        let model = DashboardModel(settings: AppSettings())
+        model.baseStations = [main, tc]
+        let phone = LANDevice(ip: "192.168.1.20", mac: "aa:bb:cc:00:00:01", latencyMs: 12)
+        let tv = LANDevice(ip: "192.168.1.30", mac: "aa:bb:cc:00:00:02", latencyMs: 3)
+        let asleep = LANDevice(ip: "192.168.1.40", mac: "aa:bb:cc:00:00:03")
+        let ipad = LANDevice(ip: "192.168.1.50")   // no MAC (iPhone/iPad can't read them)
+        XCTAssertNil(model.connection(of: phone))     // nothing read yet
+        var mainStatus = AirPortStatus()
+        mainStatus.radios = [.init(name: "wlan0", clients: [.init(mac: "aa:bb:cc:00:00:01", rssi: -80, txRateMbps: 72, phyMode: "802.11b/g/n")])]
+        mainStatus.leases = [.init(ip: "192.168.1.50", mac: "aa:bb:cc:00:00:04", reserved: false)]
+        var tcStatus = AirPortStatus()
+        tcStatus.radios = [.init(name: "wlan0", clients: [.init(mac: "aa:bb:cc:00:00:04", rssi: -55, txRateMbps: 866, phyMode: "802.11a/n/ac")])]
+        model.airportStatuses = [main.id: mainStatus]
+        XCTAssertEqual(model.connection(of: phone), .wifi(station: "Main", band: "2.4 GHz", rssi: -80, rateMbps: 72))
+        XCTAssertTrue(model.connection(of: phone)?.isWeak == true)
+        XCTAssertNil(model.connection(of: tv))        // the Time Capsule's list isn't read yet
+        model.airportStatuses[tc.id] = tcStatus
+        XCTAssertEqual(model.connection(of: tv), .wired)
+        XCTAssertEqual(model.connection(of: tv)?.label, "Ethernet")
+        XCTAssertNil(model.connection(of: asleep))    // didn't answer the scan
+        XCTAssertEqual(model.connection(of: ipad)?.label, "Wi-Fi · TC · 5 GHz · -55 dBm · 866 Mbps")   // MAC from the DHCP lease
+        XCTAssertNil(model.connection(of: LANDevice(ip: "192.168.1.191", mac: "4c:32:75:c3:95:b6", latencyMs: 2)))
+        // A base station's Wi-Fi clients come back as devices: from the scan, from a lease, or just the MAC.
+        model.lanDevices = [phone, tv, ipad]
+        XCTAssertEqual(model.wifiDevices(of: main).map(\.ip), ["192.168.1.20"])
+        XCTAssertEqual(model.wifiDevices(of: tc).map(\.ip), ["192.168.1.50"])
+        XCTAssertEqual(model.wifiDevices(of: tc).first?.mac, "aa:bb:cc:00:00:04")
+    }
 }

@@ -40,6 +40,60 @@ namespace HomeNetPulse.UI
         static FrameworkElement Warning(string text) =>
             Box(Label(text, Glyph.Warning, 13, color: Palette.Orange, wrap: true), 12, new Thickness(12), B(Palette.Orange, 0.1));
 
+        /// Uptime, DHCP pool use, problems and Wi-Fi clients, read from an AirPort with its password.
+        static void AddAirPortStatus(Panel page, BaseStation station, bool isMain)
+        {
+            if (M.AirPortStatuses.TryGetValue(station.Id, out var a))
+            {
+                var rows = new List<UIElement>
+                {
+                    DetailRow("Up for", a.UptimeText, mono: false),
+                    DetailRow("Last restart", a.LastRestart is DateTime lr ? Fmt.DateTimeAbbrev(lr) : null, mono: false),
+                };
+                if (a.PoolSize != null && (isMain || a.Leases.Count > 0))
+                {
+                    rows.Add(DetailRow("DHCP pool", a.PoolSummary, mono: false, tint: a.PoolNearlyFull ? Palette.Red : (Color?)null));
+                    rows.Add(DetailRow("DHCP range", a.Range));
+                    rows.Add(DetailRow("Lease time", a.LeaseTime is double lt ? Durations.Text(lt) : null, mono: false));
+                    rows.Add(DetailRow("Reservations", a.Reservations.Inv()));
+                }
+                rows.Add(DetailRow("Problems", a.Problems.Count == 0 ? "None" : string.Join("; ", a.Problems), mono: false,
+                                   tint: a.Problems.Count == 0 ? Palette.Green : Palette.Red));
+                if (a.WirelessSummary is string w) rows.Add(DetailRow("Wi-Fi clients", $"{a.WirelessClientCount.Inv()} ({w})", mono: false));
+                var weak = a.WeakClients;
+                rows.Add(DetailRow("Weak signal", a.Radios.Count == 0 ? null : weak.Count.Inv(), mono: false,
+                                   tint: weak.Count == 0 ? (Color?)null : Palette.Orange, last: weak.Count == 0));
+                var shown = weak.Take(8).ToList();
+                for (int i = 0; i < shown.Count; i++)
+                {
+                    var c = shown[i];
+                    rows.Add(DetailRow(M.ClientName(c.MAC),
+                        new[] { c.Rssi is int r ? r.Inv() + " dBm" : null, c.TxRateMbps is int t ? t.Inv() + " Mbps" : null }.JoinNonEmpty(" · "),
+                        tint: Palette.Orange, last: i == shown.Count - 1));
+                }
+                page.Children.Add(DetailCard("Status", Glyph.Info, rows));
+                var log = a.MeaningfulLog;
+                if (log.Count > 0)
+                    page.Children.Add(CollapsibleCard("airport-log-" + station.Id, $"System log ({log.Count.Inv()} lines)", Glyph.Book, () => new UIElement[]
+                    {
+                        Margin(T(string.Join("\n", log.Skip(Math.Max(0, log.Count - 60))), 11, mono: true, wrap: true), 0, 8, 0, 8),
+                    }));
+            }
+            else if (M.AirPortStatusErrors.TryGetValue(station.Id, out var error)) page.Children.Add(Warning("Couldn't read this AirPort's status: " + error));
+            else if (S.AirPortPassword.Length == 0)
+                page.Children.Add(Caption($"Add the AirPort's base station password in Settings to see its uptime, {(isMain ? "DHCP leases, " : "")}Wi-Fi clients and {(isMain ? "" : "confirmed ")}backhaul."));
+        }
+
+        /// Everything connected to a base station's Wi-Fi, from its own client list, shown like Devices on Network.
+        static void AddWiFiClients(Panel page, BaseStation station)
+        {
+            var devices = M.WiFiDevices(station);
+            if (devices.Count == 0) return;
+            var rows = V(0);
+            for (int i = 0; i < devices.Count; i++) rows.Children.Add(DeviceRow(devices[i], i == devices.Count - 1));
+            page.Children.Add(V(8, SectionTitle($"Wi-Fi Clients ({devices.Count.Inv()})", Glyph.WiFi), Group(rows)));
+        }
+
         // MARK: Gateway
 
         static FrameworkElement Gateway(Action onClose)
@@ -72,6 +126,25 @@ namespace HomeNetPulse.UI
             if (S.RouterPassword.Length == 0 || M.RebootStatus != null)
                 broadband.Children.Add(Caption(M.RebootStatus ?? "Add the Device Access Code in Settings to enable reboot."));
             page.Children.Add(broadband);
+
+            if (M.GatewayInfo != null || M.NatTable != null || M.NatTableError != null)
+            {
+                var gi = M.GatewayInfo;
+                var n = M.NatTable;
+                var deviceRows = new List<UIElement>
+                {
+                    DetailRow("Model", new[] { gi?.Manufacturer, gi?.Model }.JoinNonEmpty(" ").NilIfEmpty(), mono: false),
+                    DetailRow("Firmware", gi?.Firmware),
+                    DetailRow("Up for", gi?.UptimeText, mono: false),
+                    DetailRow("Last restart", gi?.LastRestart is DateTime lr ? Fmt.DateTimeAbbrev(lr) : null, mono: false),
+                    DetailRow("NAT sessions", n?.Summary ?? (M.NatTableError != null ? "Unavailable" : null), mono: false, last: n == null || n.TopHosts.Count == 0),
+                };
+                if (n != null)
+                    for (int i = 0; i < n.TopHosts.Count; i++)
+                        deviceRows.Add(DetailRow(NetworkReport.NatHostName(n.TopHosts[i].IP, M), n.TopHosts[i].Count.Inv(), last: i == n.TopHosts.Count - 1));
+                page.Children.Add(DetailCard("Device", Glyph.Info, deviceRows));
+                if (n == null && M.NatTableError != null) page.Children.Add(Caption("Couldn't read the NAT table: " + M.NatTableError));
+            }
 
             page.Children.Add(SpeedTestSection());
 
@@ -231,12 +304,15 @@ namespace HomeNetPulse.UI
                 page.Children.Add(DetailCard("Your Connection", Glyph.WiFi, rows));
             }
 
+            AddAirPortStatus(page, station, isMain);
+            AddWiFiClients(page, station);
+
             UIElement roleAction;
             if (!isMain) roleAction = Button("Set as Main Router", () => M.SetMainRouter(station));
             else if (S.MainRouterMAC != null) roleAction = Button("Auto-detect", () => M.SetMainRouter(null));
             else roleAction = Caption(M.DefaultGateway == station.IPAddress ? "This PC's default gateway" : "Auto-detected", wrap: false);
             var roleRows = new List<UIElement> { Margin(Row(8, T(isMain ? "Main router" : "Extender", 13, FontWeights.Medium), Spacer(), roleAction), 0, 10, 0, 10) };
-            if (!isMain && M.MainRouter is BaseStation main && station.BackhaulTo(main) is BaseStation.Backhaul backhaul)
+            if (!isMain && M.BackhaulOf(station) is BaseStation.Backhaul backhaul)
             {
                 roleRows.Add(Divider());
                 roleRows.Add(DetailRow("Backhaul", backhaul.Label, mono: false, tint: backhaul.IsEthernet ? (Color?)null : Palette.Orange, last: true));
@@ -347,7 +423,7 @@ namespace HomeNetPulse.UI
 
         // MARK: Devices
 
-        public enum DeviceSort { Address, Name, Latency }
+        public enum DeviceSort { Address, Name, Latency, Connection }
         static DeviceSort _sort = DeviceSort.Address;
         static TextBox _search;
 
@@ -366,11 +442,12 @@ namespace HomeNetPulse.UI
             var query = _search.Text.Trim();
             IEnumerable<LANDevice> list = M.LanDevices;
             if (query.Length > 0)
-                list = list.Where(d => new[] { M.DisplayName(d), d.IP, d.MAC ?? "", d.Manufacturer ?? "", string.Join(" ", d.Services) }.Any(x => x.ContainsCI(query)));
+                list = list.Where(d => new[] { M.DisplayName(d), d.IP, d.MAC ?? "", d.Manufacturer ?? "", string.Join(" ", d.Services), M.ConnectionOf(d)?.Label ?? "" }.Any(x => x.ContainsCI(query)));
             list = _sort switch
             {
                 DeviceSort.Name => list.OrderBy(d => M.DisplayName(d), StringComparer.CurrentCultureIgnoreCase),
                 DeviceSort.Latency => list.OrderBy(d => d.LatencyMs ?? double.PositiveInfinity),
+                DeviceSort.Connection => list.OrderBy(d => M.ConnectionOf(d)?.SortKey ?? "2", StringComparer.Ordinal).ThenBy(d => d.SortKey),
                 _ => list.OrderBy(d => d.SortKey),
             };
             var filtered = list.ToList();
@@ -378,7 +455,7 @@ namespace HomeNetPulse.UI
             var scan = M.LanScanning ? Busy("Scanning", Look.Prominent) : Button("Scan", () => _ = M.ScanLAN(), style: Look.Prominent);
             var controls = V(10, _search,
                 Row(10, T("Sort", 13, color: Palette.Secondary),
-                    Segmented(new[] { (DeviceSort.Address, "Address"), (DeviceSort.Name, "Name"), (DeviceSort.Latency, "Latency") }, _sort, v => { _sort = v; Renderer.Now(); }),
+                    Segmented(new[] { (DeviceSort.Address, "Address"), (DeviceSort.Name, "Name"), (DeviceSort.Latency, "Latency"), (DeviceSort.Connection, "Connection") }, _sort, v => { _sort = v; Renderer.Now(); }),
                     Spacer(), scan));
             var page = V(22,
                 DetailHeader(Glyph.Devices, "Devices on Network", M.LanInterface == null ? null : $"{M.LanInterface.Cidr} · {M.LanInterface.Name}",
@@ -443,6 +520,10 @@ namespace HomeNetPulse.UI
                 roleText == null ? null : Box(T(roleText, 10.5, FontWeights.SemiBold, Palette.Accent), 999, new Thickness(6, 1, 6, 1), B(Palette.Accent, 0.12)),
                 Spacer());
             var text = V(2, title, T(string.Join(" · ", new[] { device.IP }.Concat(device.Services)), 12, color: Palette.Secondary));
+            var connection = M.ConnectionOf(device);
+            if (connection != null)
+                text.Children.Add(Label(connection.Label, connection.IsWired ? Glyph.Cable : Glyph.WiFi, 12,
+                                        color: connection.IsWeak ? Palette.Orange : Palette.Secondary));
             if (device.MAC != null)
             {
                 var macRow = Row(6, T(device.MAC, 11, mono: true, color: Palette.Secondary),
@@ -457,7 +538,8 @@ namespace HomeNetPulse.UI
             var row = Row(12, new Border { Width = 26, Child = Icon(DeviceGlyph(device, name, role), 16, unknown ? Palette.Secondary : Palette.Accent) }, Flex(text), latency);
             row.Margin = new Thickness(0, 8, 0, 8);
             CopyMenu(row, name, ("Name", device.HostName), ("IP Address", device.IP), ("MAC Address", device.MAC),
-                ("Manufacturer", device.Manufacturer), ("Services", string.Join(", ", device.Services).NilIfEmpty()));
+                ("Manufacturer", device.Manufacturer), ("Services", string.Join(", ", device.Services).NilIfEmpty()),
+                ("Connection", connection?.Label));
             row.Background = Brushes.Transparent;
             return last ? (FrameworkElement)row : V(0, row, Divider());
         }

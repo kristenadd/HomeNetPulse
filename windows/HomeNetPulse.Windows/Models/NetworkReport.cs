@@ -42,7 +42,30 @@ namespace HomeNetPulse
             r.Title("Network change: " + string.Join(", ", changes.Select(c => c.Title)));
             foreach (var c in changes) r.Line(c.Component, $"{c.FromHealth.Label()} → {c.ToHealth.Label()}");
             r.Blank();
-            return r.Text + Network(m);
+            var text = r.Text + Network(m);
+            // The AirPort's log only covers about half an hour, so keep it with the event.
+            foreach (var station in new[] { m.MainRouter }.Where(x => x != null).Concat(m.Extenders))
+            {
+                if (!m.AirPortStatuses.TryGetValue(station.Id, out var a) || a.MeaningfulLog.Count == 0) continue;
+                var log = a.MeaningfulLog;
+                int count = station.Id == m.MainRouter?.Id ? 80 : 40;
+                var l = new Report();
+                l.Section($"{station.Name} system log (last {Math.Min(count, log.Count).Inv()} lines, AirPort's local time; DHCP renewal details left out)");
+                text += l.Text + string.Join("\n", log.Skip(Math.Max(0, log.Count - count))) + "\n";
+            }
+            return text;
+        }
+
+        /// "192.168.1.30 (Luke's Room)" when the address is a known device.
+        public static string NatHostName(string ip, DashboardModel m)
+        {
+            if (m.LanDevices.FirstOrDefault(d => d.IP == ip) is LANDevice dev) return $"{ip} ({m.DisplayName(dev)})";
+            if (m.MainRouter is BaseStation r && r.IPAddress == ip) return $"{ip} ({r.Name})";
+            // With IP Passthrough the router behind the gateway uses the public address.
+            if (ip == m.Broadband?.WanIPv4) return $"{ip} ({m.MainRouter?.Name ?? "your router"}, via IP Passthrough)";
+            if (ip == m.Settings.RouterBaseURL?.Host || ip == "192.168.254.254") return $"{ip} (the gateway itself)";
+            if (ip.StartsWith("192.168.0.")) return $"{ip} (on the gateway's own network)";
+            return ip;
         }
 
         public static string Internet(DashboardModel m) { var r = Header("Internet"); Internet(m, r); return r.Text; }
@@ -112,6 +135,21 @@ namespace HomeNetPulse
             r.Line("Web interface", m.RouterReachable == null ? null : m.RouterReachable == true ? "Reachable" + (m.RouterLatencyMs is double l ? $", {l.F(0)} ms" : "") : "Unreachable");
             r.Line("Ping from this device", m.RouterPing == null ? null : PingText(m.RouterPing));
             r.Line("Error", m.RouterError);
+            if (m.GatewayInfo is GatewaySystemInfo info)
+            {
+                r.Line("Model", new[] { info.Manufacturer, info.Model }.JoinNonEmpty(" ").NilIfEmpty());
+                r.Line("Firmware", info.Firmware);
+                r.Line("Hardware version", info.HardwareVersion);
+                if (info.UptimeText is string up)
+                    r.Line("Up for", up + (info.LastRestart is DateTime lr ? $" (last restarted {Fmt.Timestamp(lr)})" : ""));
+            }
+            if (m.NatTable is NATTableSummary n)
+            {
+                r.Line("NAT sessions", $"{n.Summary} (read {Fmt.Timestamp(n.ReadAt)})");
+                if (n.TopHosts.Count > 0)
+                    r.Line("Most NAT sessions", string.Join(", ", n.TopHosts.Select(h => $"{NatHostName(h.IP, m)} {h.Count}")));
+            }
+            else if (m.NatTableError != null) r.Line("NAT sessions", "Couldn't read: " + m.NatTableError);
             if (m.Broadband is BroadbandSummary b)
             {
                 r.Sub("Broadband");
@@ -171,7 +209,7 @@ namespace HomeNetPulse
             r.Line("IP address", s.IPAddress);
             r.Line("Ping", s.Ping == null ? null : PingText(s.Ping));
             r.Line("Admin port 5009", s.AdminPortError != null ? "FAILED: " + s.AdminPortError : s.AdminPortLatencyMs is double l ? $"reachable, {l.F(0)} ms" : null);
-            if (!isMain && m.MainRouter is BaseStation main && s.BackhaulTo(main) is BaseStation.Backhaul backhaul)
+            if (!isMain && m.BackhaulOf(s) is BaseStation.Backhaul backhaul)
                 r.Line("Backhaul", $"{backhaul.Label}. {backhaul.Explanation}");
             r.Line("Wi-Fi network", s.NetworkName);
             r.Line("5 GHz channel", s.Channel5);
@@ -179,6 +217,29 @@ namespace HomeNetPulse
             r.Line("Ethernet MAC", s.EthernetMAC);
             r.Line("Wireless MAC", s.WirelessMAC);
             r.Line("This device is connected to it", m.IsConnected(s) ? "Yes" : "No");
+            if (m.AirPortStatuses.TryGetValue(s.Id, out var a))
+            {
+                r.Sub($"Status read from the AirPort ({Fmt.Timestamp(a.ReadAt)})");
+                r.Item("Firmware (reported)", a.Firmware);
+                if (a.UptimeText is string up)
+                    r.Item("Up for", up + (a.LastRestart is DateTime lr ? $" (last restarted {Fmt.Timestamp(lr)})" : ""));
+                if (a.PoolSize != null && (isMain || a.Leases.Count > 0))
+                {
+                    r.Item("DHCP pool", a.PoolSummary == null ? null : a.PoolSummary + (a.PoolNearlyFull ? " (NEARLY FULL: new devices may not get an address)" : ""));
+                    r.Item("DHCP range", a.Range);
+                    r.Item("Lease time", a.LeaseTime is double lt ? Durations.Text(lt) : null);
+                    r.Item("Reservations", a.Reservations.Inv());
+                }
+                r.Item("Problems reported by the AirPort", a.Problems.Count == 0 ? "None" : string.Join("; ", a.Problems));
+                if (a.WirelessSummary is string w)
+                {
+                    r.Item("Wi-Fi clients", $"{a.WirelessClientCount.Inv()} ({w})");
+                    var weak = a.WeakClients;
+                    r.Item($"Weak Wi-Fi signal (≤ {AirPortStatus.WeakSignal} dBm)", weak.Count == 0 ? "None" : string.Join("; ", weak.Select(c =>
+                        $"{m.ClientName(c.MAC)} {(c.Rssi is int rssi ? rssi.Inv() + " dBm" : "")}{(c.TxRateMbps is int tx ? $", {tx.Inv()} Mbps" : "")}")));
+                }
+            }
+            else if (m.AirPortStatusErrors.TryGetValue(s.Id, out var statusError)) r.Line("AirPort status", "Couldn't read: " + statusError);
             r.Line("Bonjour TXT", string.Join(", ", s.Txt.Keys.OrderBy(k => k, StringComparer.Ordinal).Select(k => $"{k}={s.Txt[k]}")).NilIfEmpty());
             r.Blank();
         }
@@ -204,6 +265,7 @@ namespace HomeNetPulse
                     d.Manufacturer,
                     d.LatencyMs is double ms ? ms.F(0) + " ms" : null,
                     d.Services.Count == 0 ? null : string.Join(", ", d.Services),
+                    m.ConnectionOf(d)?.Label,
                 };
                 r.Item(d.IP, parts.JoinNonEmpty(" · "));
             }

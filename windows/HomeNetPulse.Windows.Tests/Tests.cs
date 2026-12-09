@@ -49,6 +49,13 @@ static class Tests
             ("MdnsRecords", MdnsRecords),
             ("FormEncoding", FormEncoding),
             ("UpdaterVersions", UpdaterVersions),
+            ("GatewaySystemInfo", GatewaySystemInfoTest),
+            ("NATTable", NATTableTest),
+            ("AirPortHeader", AirPortHeader),
+            ("AirPortStatus", AirPortStatusTest),
+            ("AirPortProblemsRadiosLog", AirPortProblemsRadiosLog),
+            ("ConfirmedBackhaul", ConfirmedBackhaul),
+            ("DeviceConnection", DeviceConnectionTest),
         };
         foreach (var (name, test) in tests)
         {
@@ -354,5 +361,194 @@ static class Tests
         True(!Updater.IsNewer("1.0.0", "1.0.0"), "same");
         True(Updater.IsNewer("2.0", "1.9.9"), "major");
         True(!Updater.IsNewer("1.0.1", "1.0.2"), "older");
+    }
+
+    static void GatewaySystemInfoTest()
+    {
+        const string html = @"<table class=""table60"">
+  <tr><th scope=""row"">Manufacturer</th>
+      <td width=""50%"">HUMAX</td></tr>
+  <tr><th scope=""row"">Model Number</th><td class=""col2"">BGW320-500</td></tr>
+  <tr><th scope=""row"">Software Version</th><td class=""col2"">6.40.4</td></tr>
+  <tr><th scope=""row"">Time Since Last Reboot</th><td class=""col2"">01:04:19:05</td></tr>
+  <tr><th scope=""row"">Hardware Version</th><td class=""col2"">02001F00460050</td></tr>
+</table>";
+        var read = new DateTime(2026, 12, 9, 12, 0, 0);
+        var i = GatewaySystemInfoParser.Parse(html, read);
+        Eq("HUMAX", i.Manufacturer, "manufacturer");
+        Eq("BGW320-500", i.Model, "model");
+        Eq("6.40.4", i.Firmware, "firmware");
+        Eq((double?)101945, i.Uptime, "uptime");
+        Eq((DateTime?)read.AddSeconds(-101945), i.LastRestart, "last restart");
+        Eq("1 day, 4 hours", i.UptimeText, "uptime text");
+        Eq((double?)null, GatewaySystemInfoParser.Uptime("4 hours"), "bad uptime");
+    }
+
+    static void NATTableTest()
+    {
+        // Trimmed from a BGW320-500's cgi-bin/nattable.ha.
+        const string html = @"<table class=""table60"" summary=""This table displays a summary of session information."">
+<tr><th scope=""row"" nowrap=""nowrap"">Total sessions available</th>
+<td class=""col2"">32767</td></tr>
+<tr><th scope=""row"">Total sessions in use</th><td class=""col2"">583</td></tr>
+</table>
+<table class=""grid table100"" summary=""Summary of nattable connections"">
+<thead><tr><th scope=""col"">IP Family</th><th scope=""col"">Protocol</th><th scope=""col"">Source Address</th>
+<th scope=""col"">Source Port</th><th scope=""col"">Destination Address</th><th scope=""col"">NAT Source Address</th></tr></thead>
+<tr><td>ipv4</td><td>tcp</td><td>172.5.97.208</td><td>37248</td><td>52.112.87.21</td><td>172.5.97.208</td></tr>
+<tr><td>ipv4</td><td>udp</td><td>172.5.97.208</td><td>1627</td><td>1.1.1.1</td><td>172.5.97.208</td></tr>
+<tr><td>ipv4</td><td>udp</td><td>192.168.254.254</td><td>50506</td><td>68.94.157.2</td><td>172.5.97.208</td></tr>
+</table>";
+        var n = NATTableParser.Parse(html);
+        True(n != null, "parsed");
+        if (n == null) return;
+        Eq(583, n.Sessions, "sessions");
+        Eq((int?)32767, n.Limit, "limit");
+        Seq(new[] { "172.5.97.208", "192.168.254.254" }, n.TopHosts.Select(h => h.IP), "top hosts");
+        Seq(new[] { 2, 1 }, n.TopHosts.Select(h => h.Count), "counts");
+        Eq("583 of 32767 sessions", n.Summary, "summary");
+        True(NATTableParser.Parse("<html>no table</html>") == null, "no table");
+    }
+
+    static void AirPortHeader()
+    {
+        var body = AirPortAdmin.GetPropBody(new[] { "syUT" });
+        Seq(Encoding.ASCII.GetBytes("syUT").Concat(new byte[] { 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 0 }), body, "body");
+        var h = AirPortAdmin.Header(0x14, 4, body, "");
+        Eq(128, h.Length, "size");
+        Eq("acpp", Encoding.ASCII.GetString(h, 0, 4), "magic");
+        Eq(0x00030001u, AirPortAdmin.ReadBE(h, 4), "version");
+        Eq(AirPortAdmin.Adler32(body), AirPortAdmin.ReadBE(h, 12), "body checksum");
+        Eq(16u, AirPortAdmin.ReadBE(h, 16), "body size");
+        Eq(0x14u, AirPortAdmin.ReadBE(h, 28), "command");
+        var zeroed = (byte[])h.Clone();
+        for (int i = 8; i < 12; i++) zeroed[i] = 0;
+        Eq(AirPortAdmin.Adler32(zeroed), AirPortAdmin.ReadBE(h, 8), "header checksum");
+        Seq(new byte[] { 0x0e, 0x39, 0xf8, 0x05 }, h.Skip(48).Take(4), "keystream");
+        Eq(0x11E60398u, AirPortAdmin.Adler32(Encoding.ASCII.GetBytes("Wikipedia")), "adler32");
+        Eq(0, AirPortAdmin.ReplyError(h), "reply error");
+    }
+
+    static byte[] CfbString(string s) => new byte[] { 0x70 }.Concat(Encoding.UTF8.GetBytes(s)).Concat(new byte[] { 0 }).ToArray();
+    static byte[] CfbU64(long v) => new byte[] { 0x13 }.Concat(AirPortAdmin.BE((uint)((ulong)v >> 32))).Concat(AirPortAdmin.BE((uint)v)).ToArray();
+    static byte[] Cat(params byte[][] parts) => parts.SelectMany(p => p).ToArray();
+    static byte[] Elem(string name, byte[] data, uint flags = 0) => Cat(Encoding.ASCII.GetBytes(name), AirPortAdmin.BE(flags), AirPortAdmin.BE((uint)data.Length), data);
+
+    static void AirPortStatusTest()
+    {
+        byte[] Lease(string ip, string pool, uint ends) => Cat(new byte[] { 0xD0 },
+            CfbString("ipAddress"), CfbString(ip), CfbString("pool"), CfbString(pool),
+            CfbString("macAddress"), CfbString("AA:BB:CC:DD:EE:FF"),
+            CfbString("leaseEndsTime"), new byte[] { 0x12 }, AirPortAdmin.BE(ends), new byte[] { 0x00 });
+        var now = DateTimeOffset.FromUnixTimeSeconds(1796900000).LocalDateTime;
+        uint future = 1796950000, past = 1796800000;
+        var dhSL = Cat(Encoding.ASCII.GetBytes("CFB0"), new byte[] { 0xD0 }, CfbString("leases"), new byte[] { 0xA0 },
+            Lease("192.168.1.20", "active", future), Lease("192.168.1.21", "active", past), Lease("192.168.1.210", "fixed", future),
+            new byte[] { 0x00, 0x00 }, Encoding.ASCII.GetBytes("END!"));
+        var reply = Cat(Elem("syVs", Encoding.ASCII.GetBytes("7.9.1")), Elem("syUT", AirPortAdmin.BE(850657)), Elem("dhSL", dhSL),
+            Elem("dhBg", AirPortAdmin.BE(0xC0A8010A)), Elem("dhEn", AirPortAdmin.BE(0xC0A801C7)), Elem("dhLe", AirPortAdmin.BE(86400)),
+            Elem("DRes", AirPortAdmin.BE(0xFFFFFFF6), flags: 1), new byte[16]);
+        var props = AirPortAdmin.ParseElements(reply, reply.Length);
+        True(props != null && !props.ContainsKey("DRes"), "errored property left out");
+        var a = AirPortStatus.FromProperties(props, now);
+        Eq("7.9.1", a.Firmware, "firmware");
+        Eq((double?)850657, a.Uptime, "uptime");
+        Eq("192.168.1.10", a.RangeStart, "range start");
+        Eq("192.168.1.199", a.RangeEnd, "range end");
+        Eq((int?)190, a.PoolSize, "pool size");
+        Eq(3, a.Leases.Count, "leases");
+        Eq(1, a.PoolLeases, "pool leases");
+        Eq("1 of 190 addresses in use", a.PoolSummary, "summary");
+        True(!a.PoolNearlyFull, "not full");
+        Eq((double?)86400, a.LeaseTime, "lease time");
+        True(AirPortAdmin.ParseElements(reply, reply.Length - 16) == null, "incomplete reply");
+    }
+
+    static void AirPortProblemsRadiosLog()
+    {
+        byte[] Client(string mac, long rssi, string mode) => Cat(new byte[] { 0xD0 }, CfbString("macAddress"), CfbString(mac),
+            CfbString("rssi"), CfbU64(rssi), CfbString("txrate"), CfbU64(72), CfbString("phy_mode"), CfbString(mode), new byte[] { 0x00 });
+        var cfb0 = Encoding.ASCII.GetBytes("CFB0");
+        var end = Encoding.ASCII.GetBytes("END!");
+        var raSL = Cat(cfb0, new byte[] { 0xD0 }, CfbString("wlan0"), new byte[] { 0xA0 }, Client("AA:AA:AA:AA:AA:01", -52, "802.11a/n/ac"), new byte[] { 0x00 },
+            CfbString("wlan1"), new byte[] { 0xA0 }, Client("AA:AA:AA:AA:AA:02", -81, "802.11b/g/n"), Client("AA:AA:AA:AA:AA:03", -60, "802.11b/g/n"),
+            new byte[] { 0x00, 0x00 }, end);
+        var sySt = Cat(cfb0, new byte[] { 0xD0 }, CfbString("problems"), new byte[] { 0xA0, 0xD0 }, CfbString("problem"), CfbString("Double NAT"),
+            new byte[] { 0x00, 0x00, 0x00 }, end);
+        var logm = Encoding.UTF8.GetBytes("<133>Dec  9 14:26:01 ap 80211: Deauthenticating\0<133>Dec  9 14:26:24 ap update-network: environment[] = : PWD=/\0<133>Dec  9 14:26:24 ap dhcpc: Internet configuration leased\0");
+        var a = AirPortStatus.FromProperties(new Dictionary<string, byte[]> { ["raSL"] = raSL, ["sySt"] = sySt, ["logm"] = logm });
+        Seq(new[] { "Double NAT" }, a.Problems, "problems");
+        Seq(new[] { "5 GHz", "2.4 GHz" }, a.Radios.Select(r => r.Band), "bands");
+        Eq(3, a.WirelessClientCount, "clients");
+        Eq("5 GHz: 1 · 2.4 GHz: 2", a.WirelessSummary, "summary");
+        Seq(new[] { "aa:aa:aa:aa:aa:02" }, a.WeakClients.Select(c => c.MAC), "weak");
+        Eq((int?)-81, a.WeakClients.FirstOrDefault()?.Rssi, "weak rssi");
+        Eq(3, a.Log.Count, "log");
+        Eq(2, a.MeaningfulLog.Count, "meaningful log");
+    }
+
+    static void ConfirmedBackhaul()
+    {
+        var main = new BaseStation("Main", new Dictionary<string, string> { ["waMA"] = "88-1F-A1-28-58-6B", ["raMA"] = "88-1F-A1-30-57-6F", ["raCh"] = "149" })
+            { IPAddress = "192.168.1.1" };
+        var tc = new BaseStation("TC", new Dictionary<string, string> { ["waMA"] = "4C-32-75-C3-95-B6", ["raMA"] = "4C-32-75-C6-80-0D", ["raM2"] = "4C-32-75-C6-80-0C", ["raCh"] = "149" })
+            { IPAddress = "192.168.1.191" };
+        True(tc.IsClient("4C:32:75:C6:80:0D"), "own radio");
+        True(tc.IsClient("4c:32:75:c6:80:0f"), "same radio, other interface");
+        True(!tc.IsClient("4c:32:75:c6:81:0d"), "different radio");
+        True(!tc.IsClient("88:1f:a1:30:57:6f"), "main's radio");
+
+        // The model reads settings and Credential Manager, which only exist on Windows.
+        if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows)) return;
+        var model = new DashboardModel(new AppSettings());
+        model.BaseStations = new List<BaseStation> { main, tc };
+        if (model.MainRouter?.Id != main.Id) return;   // a saved main-router choice on this PC wins
+        Eq(BaseStation.Backhaul.PossiblyWireless("5 GHz"), model.BackhaulOf(tc), "inferred");
+        True(model.BackhaulOf(main) == null, "main has none");
+        var status = new AirPortStatus();
+        status.Radios.Add(new AirPortStatus.Radio { Name = "wlan0", Clients = { new AirPortStatus.WirelessClient { MAC = "aa:bb:cc:dd:ee:ff", Rssi = -50, TxRateMbps = 866, PhyMode = "802.11a/n/ac" } } });
+        model.AirPortStatuses[main.Id] = status;
+        Eq(BaseStation.Backhaul.ConfirmedEthernet(new List<string> { "Main" }), model.BackhaulOf(tc), "confirmed wired");
+        Eq("Ethernet", model.BackhaulOf(tc)?.Label, "wired label");
+        status.Radios[0].Clients.Add(new AirPortStatus.WirelessClient { MAC = "4c:32:75:c6:80:0e", Rssi = -78, TxRateMbps = 351, PhyMode = "802.11a/n/ac" });
+        Eq(BaseStation.Backhaul.Wireless("Main", "5 GHz", -78, 351), model.BackhaulOf(tc), "confirmed wireless");
+        Eq("Wireless (5 GHz, -78 dBm, 351 Mbps)", model.BackhaulOf(tc)?.Label, "wireless label");
+        True(model.BackhaulOf(tc)?.Explanation.Contains("weak") == true, "weak note");
+    }
+
+    static void DeviceConnectionTest()
+    {
+        Eq("Ethernet", DeviceConnection.Wired.Label, "wired label");
+        var wifi = DeviceConnection.WiFi("Main", "2.4 GHz", -80, 72);
+        Eq("Wi-Fi · Main · 2.4 GHz · -80 dBm · 72 Mbps", wifi.Label, "wifi label");
+        True(wifi.IsWeak, "weak");
+        True(string.CompareOrdinal(wifi.SortKey, DeviceConnection.Wired.SortKey) < 0, "Wi-Fi sorts before wired");
+        // The model reads settings and Credential Manager, which only exist on Windows.
+        if (!System.Runtime.InteropServices.RuntimeInformation.IsOSPlatform(System.Runtime.InteropServices.OSPlatform.Windows)) return;
+        var main = new BaseStation("Main", new Dictionary<string, string> { ["waMA"] = "88-1F-A1-28-58-6B" }) { IPAddress = "192.168.1.1" };
+        var tc = new BaseStation("TC", new Dictionary<string, string> { ["waMA"] = "4C-32-75-C3-95-B6" }) { IPAddress = "192.168.1.191" };
+        var model = new DashboardModel(new AppSettings());
+        model.BaseStations = new List<BaseStation> { main, tc };
+        if (model.MainRouter?.Id != main.Id) return;
+        var phone = new LANDevice("192.168.1.20") { MAC = "aa:bb:cc:00:00:01", LatencyMs = 12 };
+        var tv = new LANDevice("192.168.1.30") { MAC = "aa:bb:cc:00:00:02", LatencyMs = 3 };
+        var asleep = new LANDevice("192.168.1.40") { MAC = "aa:bb:cc:00:00:03" };
+        var noMac = new LANDevice("192.168.1.50");
+        True(model.ConnectionOf(phone) == null, "nothing read yet");
+        var mainStatus = new AirPortStatus();
+        mainStatus.Radios.Add(new AirPortStatus.Radio { Name = "wlan0", Clients = { new AirPortStatus.WirelessClient { MAC = "aa:bb:cc:00:00:01", Rssi = -80, TxRateMbps = 72, PhyMode = "802.11b/g/n" } } });
+        mainStatus.Leases.Add(new AirPortStatus.Lease { IP = "192.168.1.50", MAC = "aa:bb:cc:00:00:04" });
+        var tcStatus = new AirPortStatus();
+        tcStatus.Radios.Add(new AirPortStatus.Radio { Name = "wlan0", Clients = { new AirPortStatus.WirelessClient { MAC = "aa:bb:cc:00:00:04", Rssi = -55, TxRateMbps = 866, PhyMode = "802.11a/n/ac" } } });
+        model.AirPortStatuses[main.Id] = mainStatus;
+        Eq(wifi, model.ConnectionOf(phone), "phone on main");
+        True(model.ConnectionOf(tv) == null, "TC not read yet");
+        model.AirPortStatuses[tc.Id] = tcStatus;
+        Eq(DeviceConnection.Wired, model.ConnectionOf(tv), "tv wired");
+        True(model.ConnectionOf(asleep) == null, "no reply to the scan");
+        Eq("Wi-Fi · TC · 5 GHz · -55 dBm · 866 Mbps", model.ConnectionOf(noMac)?.Label, "MAC from the DHCP lease");
+        model.LanDevices = new List<LANDevice> { phone, tv, noMac };
+        Seq(new[] { "192.168.1.20" }, model.WiFiDevices(main).Select(d => d.IP), "main's Wi-Fi devices");
+        Seq(new[] { "192.168.1.50" }, model.WiFiDevices(tc).Select(d => d.IP), "TC's Wi-Fi devices (by lease)");
     }
 }

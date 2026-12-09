@@ -38,7 +38,8 @@ The manufacturer table (`../HomeNetPulse/Resources/manuf.tsv`) and the app icon 
 | ARP table (MAC addresses) | `arp -an` via launchd | `GetIpNetTable`, readable by any process |
 | Wi-Fi connection | CoreWLAN | Native Wifi API (`wlanapi.dll`): SSID, BSSID, channel, band, RSSI, link rate. Noise isn't available on Windows. |
 | Exact base station match | Location permission reveals the BSSID | Windows 11 24H2 and later only reveal the SSID and BSSID while Location access is on for desktop apps. Settings explains this and links to the Location page. |
-| Gateway URL and access code | Keychain (this device only) | Windows Credential Manager, persisted to this PC only |
+| Gateway URL, access code and AirPort password | Keychain (this device only) | Windows Credential Manager, persisted to this PC only |
+| AirPort status (uptime, DHCP pool, problems, Wi-Fi clients, log) and confirmed extender backhaul | Admin protocol on port 5009 (`NWConnection`) | Same protocol over `TcpClient`; read-only |
 | Settings and history | UserDefaults, Application Support | `%APPDATA%\HomeNetPulse\settings.json`, `%LOCALAPPDATA%\HomeNetPulse\event-history.json` (same JSON format as the Mac) |
 | Menu bar extra | Template icon + latency, popover | Notification-area icon (monochrome when healthy, orange / red otherwise, or the latency in ms), popup with the same chain, right-click menu |
 | Launch at login | `SMAppService` | `HKCU\…\Run` entry; started at sign-in it opens in the notification area (`--background`) |

@@ -32,6 +32,8 @@ namespace HomeNetPulse.UI
         readonly ScrollViewer _scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Focusable = false };
         readonly TextBox _url = new TextBox { FontSize = 13 };
         readonly PasswordBox _password = new PasswordBox { FontSize = 13 };
+        readonly PasswordBox _airportPassword = new PasswordBox { FontSize = 13 };
+        (bool Ok, string Text)? _airportMessage;
         readonly TextBox _newTarget = new TextBox { FontSize = 13 };
         readonly TextBox _newHost = new TextBox { FontSize = 13 };
         (bool Ok, string Text)? _saveMessage;
@@ -51,6 +53,9 @@ namespace HomeNetPulse.UI
             _password.Password = S.RouterPassword;
             _password.KeyDown += (s, e) => { if (e.Key == Key.Enter) Save(); };
             _password.PasswordChanged += (s, e) => { _saveMessage = null; Renderer.Invalidate(); };
+            _airportPassword.Password = S.AirPortPassword;
+            _airportPassword.KeyDown += (s, e) => { if (e.Key == Key.Enter) SaveAirPort(); };
+            _airportPassword.PasswordChanged += (s, e) => { _airportMessage = null; Renderer.Invalidate(); };
             _url.KeyDown += (s, e) => { if (e.Key == Key.Enter) Save(); };
             _newTarget.KeyDown += (s, e) => { if (e.Key == Key.Enter) AddTarget(); };
             _newHost.KeyDown += (s, e) => { if (e.Key == Key.Enter) AddHostname(); };
@@ -60,7 +65,12 @@ namespace HomeNetPulse.UI
             InputBindings.Add(new KeyBinding(new Command(Close), Key.Escape, ModifierKeys.None));
             IsVisibleChanged += (s, e) =>
             {
-                if (IsVisible) { _url.Text = S.RouterURL; _password.Password = S.RouterPassword; _saveMessage = null; Rebuild(); }
+                if (IsVisible)
+                {
+                    _url.Text = S.RouterURL; _password.Password = S.RouterPassword; _saveMessage = null;
+                    _airportPassword.Password = S.AirPortPassword; _airportMessage = null;
+                    Rebuild();
+                }
             };
             Renderer.Register(() => { if (IsVisible) Rebuild(); });
             Rebuild();
@@ -70,6 +80,7 @@ namespace HomeNetPulse.UI
         {
             // Never lose a typed access code: save when the window closes.
             if (_url.Text != S.RouterURL || _password.Password != S.RouterPassword) PerformSave();
+            if (_airportPassword.Password != S.AirPortPassword) _ = PerformAirPortSave();
             e.Cancel = true;
             Hide();
             Owner?.Activate();
@@ -79,13 +90,13 @@ namespace HomeNetPulse.UI
         {
             var focused = Keyboard.FocusedElement as Control;
             Background = B(Palette.WindowBg);
-            foreach (var c in new Control[] { _url, _password, _newTarget, _newHost }) DetachControl(c);
+            foreach (var c in new Control[] { _url, _password, _airportPassword, _newTarget, _newHost }) DetachControl(c);
             var offset = _scroll.VerticalOffset;
-            var page = V(22, Gateway(), PingTargets(), DnsHostnames(), WindowsSection(), WiFi(), Refresh(), Trusted(), About());
+            var page = V(22, Gateway(), AirPort(), PingTargets(), DnsHostnames(), WindowsSection(), WiFi(), Refresh(), Trusted(), About());
             page.Margin = new Thickness(20, 18, 20, 24);
             _scroll.Content = page;
             _scroll.ScrollToVerticalOffset(offset);
-            if (focused != null && new Control[] { _url, _password, _newTarget, _newHost }.Contains(focused))
+            if (focused != null && new Control[] { _url, _password, _airportPassword, _newTarget, _newHost }.Contains(focused))
                 Dispatcher.BeginInvoke(new Action(() => focused.Focus()), System.Windows.Threading.DispatcherPriority.Input);
         }
 
@@ -138,6 +149,21 @@ namespace HomeNetPulse.UI
                 "The Device Access Code is printed on the gateway's label. It is stored only on this PC, in Windows Credential Manager.",
                 Field("Router URL", _url),
                 Field("Device Access Code", _password),
+                Row(8, status == null ? null : Flex(status), Spacer(), save));
+        }
+
+        FrameworkElement AirPort()
+        {
+            FrameworkElement status = null;
+            if (_airportMessage is (bool ok, string text))
+                status = Label(text, ok ? Glyph.CheckFill : Glyph.ErrorFill, 12, color: ok ? Palette.Green : Palette.Red, wrap: true);
+            else if (S.AirPortPassword.Length > 0 && _airportPassword.Password == S.AirPortPassword)
+                status = Label("Password saved in Credential Manager", Glyph.Key, 12, color: Palette.Secondary);
+            var save = Button("Save", SaveAirPort);
+            save.IsEnabled = _airportPassword.Password != S.AirPortPassword;
+            return Section("AirPort Base Station",
+                $"Optional. The password you use in AirPort Utility for {M.MainRouter?.Name ?? "your main AirPort"}. With it, HomeNet Pulse reads the AirPort's uptime, DHCP leases, problems, Wi-Fi clients and log (read-only; it never changes settings). Stored only on this PC, in Windows Credential Manager.",
+                Field("Base Station Password", _airportPassword),
                 Row(8, status == null ? null : Flex(status), Spacer(), save));
         }
 
@@ -305,6 +331,26 @@ namespace HomeNetPulse.UI
             _url.Text = S.RouterURL;
             _saveMessage = err == null ? (true, "Saved to Credential Manager") : (false, err);
             _ = M.RefreshRouter();
+        }
+
+        void SaveAirPort()
+        {
+            _ = PerformAirPortSave();
+            Renderer.Now();
+        }
+
+        async System.Threading.Tasks.Task PerformAirPortSave()
+        {
+            var password = _airportPassword.Password.Trim('\r', '\n');
+            var err = S.SaveAirPortPassword(password);
+            if (err != null) { _airportMessage = (false, err); Renderer.Invalidate(); return; }
+            _airportMessage = (true, password.Length == 0 ? "Removed" : "Saved. Checking…");
+            Renderer.Invalidate();
+            await M.RefreshAirPortStatus(force: true);
+            if (password.Length == 0) return;
+            if (M.AirPortStatusError != null) _airportMessage = (false, M.AirPortStatusError);
+            else if (M.AirPortStatus != null) _airportMessage = (true, "Saved. The AirPort accepted it.");
+            Renderer.Invalidate();
         }
 
         void AddTarget()

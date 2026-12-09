@@ -369,7 +369,7 @@ struct DashboardView: View {
                                 Text(s.name).font(.subheadline.weight(.semibold)).lineLimit(1)
                                 Text([s.ipAddress ?? "resolving…", s.ping?.shortSummary].compactMap { $0 }.joined(separator: " · "))
                                     .font(.caption.monospacedDigit()).foregroundStyle(s.ping?.tint ?? .secondary).lineLimit(1)
-                                Text([s.modelName, model.mainRouter.flatMap { s.backhaul(to: $0) }.map { "\($0.label) backhaul" }]
+                                Text([s.modelName, model.backhaul(of: s).map { "\($0.label) backhaul" }]
                                     .compactMap { $0 }.joined(separator: " · "))
                                     .font(.caption2).foregroundStyle(.secondary).lineLimit(1)
                                 if model.isConnected(s), let wifi = model.wifi {

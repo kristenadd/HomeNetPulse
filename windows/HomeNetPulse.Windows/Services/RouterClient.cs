@@ -170,6 +170,12 @@ namespace HomeNetPulse
             return html;
         }
 
+        /// Model, firmware and time since the last restart (cgi-bin/sysinfo.ha; no login needed).
+        public async Task<GatewaySystemInfo> SystemInfo() => GatewaySystemInfoParser.Parse(await Page("cgi-bin/sysinfo.ha"));
+
+        /// The NAT session table (cgi-bin/nattable.ha; needs the access code). Null if the page has no table.
+        public async Task<NATTableSummary> NatTable() => NATTableParser.Parse(await AuthenticatedPage("cgi-bin/nattable.ha"));
+
         /// Optical module readings from cgi-bin/fiberstat.ha (temperature, Tx/Rx power, thresholds).
         public async Task<FiberStatus> FiberStatus() => FiberStatusParser.Parse(await AuthenticatedPage("cgi-bin/fiberstat.ha"));
 

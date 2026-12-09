@@ -45,10 +45,15 @@ final class DashboardModel {
     /// NAT session count (cgi-bin/nattable.ha); read every few minutes and whenever the gateway looks unwell.
     var natTable: NATTableSummary?
     var natTableError: String?
-    /// The main AirPort's uptime and DHCP leases (admin port 5009, needs its password).
-    var airportStatus: AirPortStatus?
-    var airportStatusError: String?
-    private var airportStatusFor: String?
+    /// Each AirPort's status read over its admin port (5009), keyed by base station ID; needs the
+    /// base station password (one password for all of them, as AirPort Utility usually sets up).
+    var airportStatuses: [String: AirPortStatus] = [:]
+    var airportStatusErrors: [String: String] = [:]
+    private var airportStatusRead: [String: Date] = [:]
+
+    /// The main AirPort's status (DHCP leases, uptime, problems, Wi-Fi clients, log).
+    var airportStatus: AirPortStatus? { mainRouter.flatMap { airportStatuses[$0.id] } }
+    var airportStatusError: String? { mainRouter.flatMap { airportStatusErrors[$0.id] } }
     var routerError: String?
     var devicePings: [DevicePing] = []
     var isRefreshing = false
@@ -337,23 +342,138 @@ final class DashboardModel {
         recordHealthChanges()
     }
 
-    /// Reads the main AirPort's status every five minutes, and right away when something looks unwell.
+    /// Reads every AirPort's status every five minutes, and right away when something looks unwell.
     func refreshAirPortStatus(force: Bool = false) async {
         let password = settings.airportPassword
-        guard let host = mainRouter?.ipAddress, !password.isEmpty else {
-            airportStatus = nil; airportStatusError = nil; airportStatusFor = nil
+        guard !password.isEmpty else {
+            airportStatuses = [:]; airportStatusErrors = [:]; airportStatusRead = [:]
             return
         }
-        let stale = airportStatus.map { Date().timeIntervalSince($0.readAt) > 5 * 60 } ?? true
-        guard force || stale || airportStatusFor != host || overallHealth >= .degraded else { return }
-        do {
-            airportStatus = try await AirPortAdmin.status(host: host, password: password)
-            airportStatusError = nil
-        } catch {
-            airportStatus = nil
-            airportStatusError = error.localizedDescription
+        let unwell = overallHealth >= .degraded
+        let due = baseStations.filter { s in
+            guard s.ipAddress != nil else { return false }
+            let stale = airportStatusRead[s.id].map { Date().timeIntervalSince($0) > 5 * 60 } ?? true
+            return force || stale || unwell
         }
-        airportStatusFor = host
+        guard !due.isEmpty else { return }
+        let results = await withTaskGroup(of: (String, Result<AirPortStatus, Error>).self) { group in
+            for s in due {
+                let host = s.ipAddress!
+                group.addTask {
+                    do { return (s.id, .success(try await AirPortAdmin.status(host: host, password: password))) }
+                    catch { return (s.id, .failure(error)) }
+                }
+            }
+            var out: [(String, Result<AirPortStatus, Error>)] = []
+            for await r in group { out.append(r) }
+            return out
+        }
+        for (id, result) in results {
+            switch result {
+            case .success(let status):
+                airportStatuses[id] = status
+                airportStatusErrors[id] = nil
+            case .failure(let error):
+                airportStatuses[id] = nil
+                airportStatusErrors[id] = error.localizedDescription
+            }
+            airportStatusRead[id] = Date()
+        }
+        let present = Set(baseStations.map(\.id))
+        airportStatuses = airportStatuses.filter { present.contains($0.key) }
+        airportStatusErrors = airportStatusErrors.filter { present.contains($0.key) }
+    }
+
+    /// How an extender connects. Confirmed from the other AirPorts' Wi-Fi client lists when they could
+    /// all be read; otherwise inferred from channels.
+    func backhaul(of station: BaseStation) -> BaseStation.Backhaul? {
+        guard let main = mainRouter, main.id != station.id else { return nil }
+        let others = baseStations.filter { $0.id != station.id }
+        for other in others {
+            guard let status = airportStatuses[other.id] else { continue }
+            for radio in status.radios {
+                if let c = radio.clients.first(where: { station.isClient($0.mac) }) {
+                    return .wireless(via: other.name, band: radio.band, rssi: c.rssi, rateMbps: c.txRateMbps)
+                }
+            }
+        }
+        if !others.isEmpty, others.allSatisfy({ airportStatuses[$0.id] != nil }) {
+            return .confirmedEthernet(checked: others.map(\.name))
+        }
+        return station.backhaul(to: main)
+    }
+
+    /// How a device on the network is connected, from the AirPorts' Wi-Fi client lists.
+    enum DeviceConnection: Equatable {
+        case wifi(station: String, band: String?, rssi: Int?, rateMbps: Int?)
+        /// Answered the network scan but isn't a Wi-Fi client of any AirPort.
+        case wired
+
+        var label: String {
+            switch self {
+            case .wifi(let station, let band, let rssi, let rate):
+                "Wi-Fi · \(station)" + [band, rssi.map { "\($0) dBm" }, rate.map { "\($0) Mbps" }].compactMap { $0 }.map { " · \($0)" }.joined()
+            case .wired: "Ethernet"
+            }
+        }
+
+        var isWeak: Bool {
+            if case .wifi(_, _, let rssi?, _) = self { return rssi <= AirPortStatus.weakSignal }
+            return false
+        }
+
+        /// For sorting: Wi-Fi by station, then wired.
+        var sortKey: String {
+            switch self {
+            case .wifi(let station, let band, _, _): "0 \(station) \(band ?? "")"
+            case .wired: "1"
+            }
+        }
+    }
+
+    /// Nil when it can't be told: no AirPort status read, the device's hardware address is unknown, or it's
+    /// a base station (see its backhaul). "Wired" needs every AirPort's list and a reply to the scan.
+    func connection(of device: LANDevice) -> DeviceConnection? {
+        guard !airportStatuses.isEmpty else { return nil }
+        if baseStations.contains(where: { $0.ipAddress == device.ip }) { return nil }
+        // iPhone and iPad can't read MAC addresses; the main AirPort's DHCP leases have them.
+        guard let mac = (device.mac ?? airportStatus?.leases.first(where: { $0.ip == device.ip })?.mac)?.lowercased() else { return nil }
+        for station in baseStations {
+            guard let status = airportStatuses[station.id] else { continue }
+            for radio in status.radios {
+                if let c = radio.clients.first(where: { $0.mac == mac }) {
+                    return .wifi(station: station.name, band: radio.band, rssi: c.rssi, rateMbps: c.txRateMbps)
+                }
+            }
+        }
+        let allRead = baseStations.allSatisfy { $0.ipAddress == nil || airportStatuses[$0.id] != nil }
+        return allRead && device.latencyMs != nil ? .wired : nil
+    }
+
+    /// A base station's Wi-Fi clients as network devices (from the scan when it found them, else from the
+    /// DHCP lease), 5 GHz first, strongest signal first.
+    func wifiDevices(of station: BaseStation) -> [LANDevice] {
+        guard let status = airportStatuses[station.id] else { return [] }
+        let clients = status.radios.flatMap { r in r.clients.map { (band: r.band ?? "", client: $0) } }
+            .sorted { $0.band != $1.band ? $0.band > $1.band : ($0.client.rssi ?? -200) > ($1.client.rssi ?? -200) }
+        let leases = airportStatus?.leases ?? []
+        return clients.map { c in
+            let mac = c.client.mac.lowercased()
+            if let d = lanDevices.first(where: { $0.mac?.lowercased() == mac }) { return d }
+            let lease = leases.first { $0.mac == mac }
+            if let ip = lease?.ip, var d = lanDevices.first(where: { $0.ip == ip }) {
+                d.mac = d.mac ?? mac   // iPhone/iPad: the scan has no MACs
+                return d
+            }
+            return LANDevice(ip: lease?.ip ?? "—", mac: mac, hostName: lease?.hostname)
+        }
+    }
+
+    /// A Wi-Fi client's name: the main AirPort's DHCP hostname, else the LAN scan's name, else its MAC.
+    func clientName(_ mac: String) -> String {
+        if let h = airportStatus?.hostname(forMAC: mac) { return h }
+        if let d = lanDevices.first(where: { $0.mac?.lowercased() == mac.lowercased() }) { return displayName(of: d) }
+        return mac
     }
 
     /// Adds a history event when any card's health differs from the last refresh.

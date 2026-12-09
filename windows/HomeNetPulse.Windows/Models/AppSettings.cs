@@ -48,6 +48,8 @@ namespace HomeNetPulse
 
         public string RouterURL;
         public string RouterPassword;
+        /// The main AirPort's base station password, for reading its DHCP leases and uptime.
+        public string AirPortPassword;
 
         /// Raised after any change is saved.
         public event Action Changed;
@@ -71,6 +73,7 @@ namespace HomeNetPulse
             var creds = RouterCredentialStore.Load();
             RouterURL = creds?.Url ?? DefaultRouterURL;
             RouterPassword = creds?.Password ?? "";
+            AirPortPassword = AirPortPasswordStore.Load() ?? "";
         }
 
         public void Save()
@@ -104,6 +107,15 @@ namespace HomeNetPulse
             RouterURL = trimmed;
             RouterPassword = password;
             var err = RouterCredentialStore.Save(new RouterCredentialStore.Credentials { Url = trimmed, Password = password });
+            Changed?.Invoke();
+            return err;
+        }
+
+        /// Returns null on success, else the Credential Manager error.
+        public string SaveAirPortPassword(string password)
+        {
+            AirPortPassword = password ?? "";
+            var err = AirPortPasswordStore.Save(AirPortPassword);
             Changed?.Invoke();
             return err;
         }

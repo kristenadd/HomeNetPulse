@@ -72,22 +72,75 @@ namespace HomeNetPulse
         /// How an extender reaches the main router, inferred from the radio channels in Bonjour.
         /// A wireless extender joins the main router's network on one radio, so that radio must share
         /// the router's channel. No shared channel on either band means the link must be Ethernet.
+        /// How an extender reaches the main router. Confirmed when the AirPorts' own Wi-Fi client lists
+        /// could be read (a wireless extender is a Wi-Fi client of the AirPort it extends); otherwise
+        /// inferred from the radio channels in Bonjour.
         public sealed class Backhaul : IEquatable<Backhaul>
         {
             public bool IsEthernet;
-            public string Band;   // for possibly-wireless
+            public bool IsConfirmed;
+            public string Band;          // possibly wireless / wireless
+            public string Via;           // wireless: the AirPort it's connected to
+            public int? Rssi, RateMbps;  // wireless
+            public List<string> Checked; // confirmed Ethernet: the AirPorts whose client lists were read
 
             public static Backhaul Ethernet => new Backhaul { IsEthernet = true };
             public static Backhaul PossiblyWireless(string band) => new Backhaul { Band = band };
+            public static Backhaul ConfirmedEthernet(List<string> checkedNames) => new Backhaul { IsEthernet = true, IsConfirmed = true, Checked = checkedNames };
+            public static Backhaul Wireless(string via, string band, int? rssi, int? rate) =>
+                new Backhaul { IsConfirmed = true, Via = via, Band = band, Rssi = rssi, RateMbps = rate };
 
-            public string Label => IsEthernet ? "Ethernet" : "Possibly wireless";
-            public string Explanation => IsEthernet
-                ? "Neither radio shares a channel with the main router, so it can't be extending wirelessly."
-                : $"Its {Band} radio is on the main router's channel. That's needed to extend wirelessly, but a wired station can match by chance.";
+            public string Label
+            {
+                get
+                {
+                    if (IsEthernet) return "Ethernet";
+                    if (!IsConfirmed) return "Possibly wireless";
+                    var details = new[] { Band, Rssi is int r ? r.Inv() + " dBm" : null, RateMbps is int m ? m.Inv() + " Mbps" : null }.JoinNonEmpty(", ");
+                    return details.Length > 0 ? $"Wireless ({details})" : "Wireless";
+                }
+            }
 
-            public bool Equals(Backhaul o) => o != null && o.IsEthernet == IsEthernet && o.Band == Band;
+            public string Explanation
+            {
+                get
+                {
+                    if (IsEthernet && IsConfirmed) return $"Confirmed: it isn't connected to the Wi-Fi of {List(Checked)}, so its link is wired.";
+                    if (IsEthernet) return "Neither radio shares a channel with the main router, so it can't be extending wirelessly.";
+                    if (IsConfirmed)
+                        return $"Confirmed: it's connected to {Via}'s Wi-Fi." + (Rssi is int r && r <= AirPortStatus.WeakSignal
+                            ? " The signal is weak, which slows everything connected through it." : "");
+                    return $"Its {Band} radio is on the main router's channel. That's needed to extend wirelessly, but a wired station can match by chance. Add the AirPort password in Settings to confirm.";
+                }
+            }
+
+            static string List(List<string> names)
+            {
+                if (names == null || names.Count == 0) return "the other AirPorts";
+                if (names.Count == 1) return names[0];
+                if (names.Count == 2) return $"{names[0]} or {names[1]}";
+                return string.Join(", ", names.Take(names.Count - 1)) + ", or " + names.Last();
+            }
+
+            public bool Equals(Backhaul o) => o != null && o.IsEthernet == IsEthernet && o.IsConfirmed == IsConfirmed && o.Band == Band
+                && o.Via == Via && o.Rssi == Rssi && o.RateMbps == RateMbps
+                && string.Join("|", o.Checked ?? new List<string>()) == string.Join("|", Checked ?? new List<string>());
             public override bool Equals(object o) => Equals(o as Backhaul);
-            public override int GetHashCode() => (IsEthernet, Band).GetHashCode();
+            public override int GetHashCode() => (IsEthernet, IsConfirmed, Band, Via).GetHashCode();
+            public override string ToString() => Label;
+        }
+
+        /// Its radio MACs (raMA, raM2), for spotting it in another AirPort's Wi-Fi client list.
+        public List<string> RadioMACs => new[] { T("raMA"), T("raM2") }.Where(m => m != null).Select(NormalizeMAC).ToList();
+
+        /// Whether a Wi-Fi client MAC is this base station: one of its own addresses, or the same first
+        /// five bytes as one of its radios (each radio's interfaces differ only in the last byte).
+        public bool IsClient(string mac)
+        {
+            var m = NormalizeMAC(mac ?? "");
+            if (m == EthernetMAC || RadioMACs.Contains(m)) return true;
+            var prefix = string.Join(":", m.Split(':').Take(5));
+            return m.Split(':').Length == 6 && RadioMACs.Any(r => string.Join(":", r.Split(':').Take(5)) == prefix);
         }
 
         public Backhaul BackhaulTo(BaseStation main)

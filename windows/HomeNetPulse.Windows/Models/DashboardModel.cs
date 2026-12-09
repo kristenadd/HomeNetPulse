@@ -71,6 +71,20 @@ namespace HomeNetPulse
         public BroadbandSummary Broadband;
         /// Optical module health (cgi-bin/fiberstat.ha).
         public FiberStatus Fiber;
+        /// Model, firmware and uptime (cgi-bin/sysinfo.ha).
+        public GatewaySystemInfo GatewayInfo;
+        /// NAT session count (cgi-bin/nattable.ha); read every few minutes and whenever the gateway looks unwell.
+        public NATTableSummary NatTable;
+        public string NatTableError;
+        /// Each AirPort's status read over its admin port (5009), keyed by base station ID; needs the base
+        /// station password (one password for all of them, as AirPort Utility usually sets up).
+        public Dictionary<string, AirPortStatus> AirPortStatuses = new Dictionary<string, AirPortStatus>();
+        public Dictionary<string, string> AirPortStatusErrors = new Dictionary<string, string>();
+        readonly Dictionary<string, DateTime> _airPortStatusRead = new Dictionary<string, DateTime>();
+
+        /// The main AirPort's status (DHCP leases, uptime, problems, Wi-Fi clients, log).
+        public AirPortStatus AirPortStatus => MainRouter != null && AirPortStatuses.TryGetValue(MainRouter.Id, out var a) ? a : null;
+        public string AirPortStatusError => MainRouter != null && AirPortStatusErrors.TryGetValue(MainRouter.Id, out var e) ? e : null;
         public string RouterError;
         public List<DevicePing> DevicePings = new List<DevicePing>();
         public bool IsRefreshing;
@@ -416,6 +430,7 @@ namespace HomeNetPulse
                 // DNS last: it needs the router's address and the ISP's DNS servers found above.
                 await RefreshDNS();
                 await RefreshWiFi();
+                await RefreshAirPortStatus();
             }
             finally
             {
@@ -430,6 +445,101 @@ namespace HomeNetPulse
         {
             if (BaseStations.Count == 0) await _browser.Browse();
             await _browser.ProbeAll();
+        }
+
+        /// Reads every AirPort's status every five minutes, and right away when something looks unwell.
+        public async Task RefreshAirPortStatus(bool force = false)
+        {
+            var password = Settings.AirPortPassword ?? "";
+            if (password.Length == 0)
+            {
+                AirPortStatuses.Clear(); AirPortStatusErrors.Clear(); _airPortStatusRead.Clear();
+                return;
+            }
+            bool unwell = OverallHealth >= Health.Degraded;
+            var due = BaseStations.Where(s => s.IPAddress != null && (force || unwell
+                || !_airPortStatusRead.TryGetValue(s.Id, out var read) || (DateTime.Now - read).TotalMinutes > 5)).ToList();
+            if (due.Count == 0) return;
+            var tasks = due.Select(async s =>
+            {
+                try { return (s.Id, Status: await AirPortAdmin.Status(s.IPAddress, password), Error: (string)null); }
+                catch (Exception e) { return (s.Id, Status: (AirPortStatus)null, Error: e.Message); }
+            }).ToList();
+            foreach (var (id, status, error) in await Task.WhenAll(tasks))
+            {
+                if (status != null) { AirPortStatuses[id] = status; AirPortStatusErrors.Remove(id); }
+                else { AirPortStatuses.Remove(id); AirPortStatusErrors[id] = error; }
+                _airPortStatusRead[id] = DateTime.Now;
+            }
+            var present = new HashSet<string>(BaseStations.Select(s => s.Id));
+            foreach (var gone in AirPortStatuses.Keys.Where(k => !present.Contains(k)).ToList()) AirPortStatuses.Remove(gone);
+            foreach (var gone in AirPortStatusErrors.Keys.Where(k => !present.Contains(k)).ToList()) AirPortStatusErrors.Remove(gone);
+            NotifyChanged();
+        }
+
+        /// How an extender connects. Confirmed from the other AirPorts' Wi-Fi client lists when they could
+        /// all be read; otherwise inferred from channels.
+        public BaseStation.Backhaul BackhaulOf(BaseStation station)
+        {
+            var main = MainRouter;
+            if (main == null || main.Id == station.Id) return null;
+            var others = BaseStations.Where(s => s.Id != station.Id).ToList();
+            foreach (var other in others)
+            {
+                if (!AirPortStatuses.TryGetValue(other.Id, out var status)) continue;
+                foreach (var radio in status.Radios)
+                    if (radio.Clients.FirstOrDefault(c => station.IsClient(c.MAC)) is AirPortStatus.WirelessClient c)
+                        return BaseStation.Backhaul.Wireless(other.Name, radio.Band, c.Rssi, c.TxRateMbps);
+            }
+            if (others.Count > 0 && others.All(o => AirPortStatuses.ContainsKey(o.Id)))
+                return BaseStation.Backhaul.ConfirmedEthernet(others.Select(o => o.Name).ToList());
+            return station.BackhaulTo(main);
+        }
+
+        /// Nil when it can't be told: no AirPort status read, the device's hardware address is unknown, or it's
+        /// a base station (see its backhaul). "Wired" needs every AirPort's list and a reply to the scan.
+        public DeviceConnection ConnectionOf(LANDevice device)
+        {
+            if (AirPortStatuses.Count == 0) return null;
+            if (BaseStations.Any(s => s.IPAddress == device.IP)) return null;
+            var mac = (device.MAC ?? AirPortStatus?.Leases.FirstOrDefault(l => l.IP == device.IP)?.MAC)?.ToLowerInvariant();
+            if (mac == null) return null;
+            foreach (var station in BaseStations)
+            {
+                if (!AirPortStatuses.TryGetValue(station.Id, out var status)) continue;
+                foreach (var radio in status.Radios)
+                    if (radio.Clients.FirstOrDefault(c => c.MAC == mac) is AirPortStatus.WirelessClient c)
+                        return DeviceConnection.WiFi(station.Name, radio.Band, c.Rssi, c.TxRateMbps);
+            }
+            bool allRead = BaseStations.All(s => s.IPAddress == null || AirPortStatuses.ContainsKey(s.Id));
+            return allRead && device.LatencyMs != null ? DeviceConnection.Wired : null;
+        }
+
+        /// A base station's Wi-Fi clients as network devices (from the scan when it found them, else from the
+        /// DHCP lease), 5 GHz first, strongest signal first.
+        public List<LANDevice> WiFiDevices(BaseStation station)
+        {
+            if (!AirPortStatuses.TryGetValue(station.Id, out var status)) return new List<LANDevice>();
+            var leases = AirPortStatus?.Leases ?? new List<AirPortStatus.Lease>();
+            return status.Radios.SelectMany(r => r.Clients.Select(c => (Band: r.Band ?? "", Client: c)))
+                .OrderByDescending(x => x.Band, StringComparer.Ordinal).ThenByDescending(x => x.Client.Rssi ?? -200)
+                .Select(x =>
+                {
+                    var mac = x.Client.MAC.ToLowerInvariant();
+                    if (LanDevices.FirstOrDefault(d => d.MAC != null && d.MAC.ToLowerInvariant() == mac) is LANDevice found) return found;
+                    var lease = leases.FirstOrDefault(l => l.MAC == mac);
+                    if (lease?.IP != null && LanDevices.FirstOrDefault(d => d.IP == lease.IP) is LANDevice byIP) return byIP;
+                    return new LANDevice(lease?.IP ?? "—") { MAC = mac, HostName = lease?.Hostname };
+                })
+                .ToList();
+        }
+
+        /// A Wi-Fi client's name: the main AirPort's DHCP hostname, else the LAN scan's name, else its MAC.
+        public string ClientName(string mac)
+        {
+            if (AirPortStatus?.Hostname(mac) is string h) return h;
+            if (LanDevices.FirstOrDefault(d => d.MAC != null && d.MAC.EqualsCI(mac)) is LANDevice dev) return DisplayName(dev);
+            return mac;
         }
 
         /// Adds a history event when any card's health differs from the last refresh.
@@ -566,6 +676,24 @@ namespace HomeNetPulse
                     if (f.Metrics.Count > 0) Fiber = f;
                 }
                 catch { }
+                try
+                {
+                    var info = await client.SystemInfo();
+                    if (info.Uptime != null || info.Model != null) GatewayInfo = info;
+                }
+                catch { }
+                // The NAT table can be a big page, so don't ask a busy gateway for it every minute: every
+                // five minutes, or right away when the gateway looks unwell (that's when it matters).
+                if (Settings.RouterPassword.Length > 0
+                    && (GatewayHealth != Health.Good || NatTable == null || (DateTime.Now - NatTable.ReadAt).TotalMinutes > 5))
+                {
+                    try
+                    {
+                        NatTable = await client.NatTable();
+                        NatTableError = NatTable == null ? "No session table on the NAT Table page" : null;
+                    }
+                    catch (Exception e) { NatTableError = e.Message; }
+                }
             }
             // Speed history needs a login, so only re-read it occasionally.
             if (RouterReachable == true && Settings.RouterPassword.Length > 0
@@ -712,5 +840,30 @@ namespace HomeNetPulse
                 NotifyChanged();
             }
         }
+    }
+
+    /// How a device on the network is connected, from the AirPorts' Wi-Fi client lists.
+    public sealed class DeviceConnection : IEquatable<DeviceConnection>
+    {
+        public bool IsWired;
+        public string Station, Band;
+        public int? Rssi, RateMbps;
+
+        /// Answered the network scan but isn't a Wi-Fi client of any AirPort.
+        public static DeviceConnection Wired => new DeviceConnection { IsWired = true };
+        public static DeviceConnection WiFi(string station, string band, int? rssi, int? rate) =>
+            new DeviceConnection { Station = station, Band = band, Rssi = rssi, RateMbps = rate };
+
+        public string Label => IsWired ? "Ethernet"
+            : "Wi-Fi · " + Station + string.Concat(new[] { Band, Rssi is int r ? r.Inv() + " dBm" : null, RateMbps is int m ? m.Inv() + " Mbps" : null }
+                .Where(x => x != null).Select(x => " · " + x));
+        public bool IsWeak => !IsWired && Rssi is int r && r <= AirPortStatus.WeakSignal;
+        /// For sorting: Wi-Fi by station, then wired.
+        public string SortKey => IsWired ? "1" : $"0 {Station} {Band}";
+
+        public bool Equals(DeviceConnection o) => o != null && o.IsWired == IsWired && o.Station == Station && o.Band == Band && o.Rssi == Rssi && o.RateMbps == RateMbps;
+        public override bool Equals(object o) => Equals(o as DeviceConnection);
+        public override int GetHashCode() => (IsWired, Station, Band, Rssi).GetHashCode();
+        public override string ToString() => Label;
     }
 }

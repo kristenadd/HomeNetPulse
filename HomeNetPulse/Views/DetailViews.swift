@@ -189,7 +189,8 @@ struct BaseStationDetail: View {
                 }
             }
 
-            if isMain { AirPortStatusCard() }
+            AirPortStatusCard(station: station, isMain: isMain)
+            WiFiClientsCard(station: station)
 
             DetailCard(title: "Role", systemImage: "point.3.connected.trianglepath.dotted") {
                 HStack {
@@ -207,10 +208,10 @@ struct BaseStationDetail: View {
                     }
                 }
                 .padding(.vertical, 10)
-                if !isMain, let main = model.mainRouter, let backhaul = station.backhaul(to: main) {
+                if !isMain, let backhaul = model.backhaul(of: station) {
                     Divider()
                     DetailRow(key: "Backhaul", value: backhaul.label, mono: false,
-                              tint: backhaul == .ethernet ? nil : .orange, last: true)
+                              tint: backhaul.isWired ? nil : .orange, last: true)
                     Text(backhaul.explanation)
                         .font(.caption).foregroundStyle(.secondary)
                         .frame(maxWidth: .infinity, alignment: .leading)
@@ -391,13 +392,14 @@ struct DevicesDetailView: View {
     @State private var search = ""
     @State private var sort: Sort = .address
 
-    enum Sort: String, CaseIterable { case address = "Address", name = "Name", latency = "Latency" }
+    enum Sort: String, CaseIterable { case address = "Address", name = "Name", latency = "Latency", connection = "Connection" }
 
     private var filtered: [LANDevice] {
         var list = model.lanDevices
         if !search.isEmpty {
             list = list.filter { d in
-                [model.displayName(of: d), d.ip, d.mac ?? "", d.manufacturer ?? "", d.services.joined(separator: " ")]
+                [model.displayName(of: d), d.ip, d.mac ?? "", d.manufacturer ?? "", d.services.joined(separator: " "),
+                 model.connection(of: d)?.label ?? ""]
                     .contains { $0.localizedCaseInsensitiveContains(search) }
             }
         }
@@ -405,6 +407,11 @@ struct DevicesDetailView: View {
         case .address: return list.sorted { $0.sortKey < $1.sortKey }
         case .name: return list.sorted { model.displayName(of: $0).localizedStandardCompare(model.displayName(of: $1)) == .orderedAscending }
         case .latency: return list.sorted { ($0.latencyMs ?? .infinity) < ($1.latencyMs ?? .infinity) }
+        case .connection:
+            return list.sorted {
+                let a = model.connection(of: $0)?.sortKey ?? "2", b = model.connection(of: $1)?.sortKey ?? "2"
+                return a != b ? a < b : $0.sortKey < $1.sortKey
+            }
         }
     }
 
@@ -445,7 +452,7 @@ struct DevicesDetailView: View {
                 }
                 ForEach(Array(filtered.enumerated()), id: \.element.id) { i, d in
                     DeviceRow(device: d, name: model.displayName(of: d), role: model.role(of: d),
-                              last: i == filtered.count - 1)
+                              connection: model.connection(of: d), last: i == filtered.count - 1)
                 }
             }
             .padding(.horizontal, 14)
@@ -461,6 +468,7 @@ private struct DeviceRow: View {
     var device: LANDevice
     var name: String
     var role: DashboardModel.DeviceRole?
+    var connection: DashboardModel.DeviceConnection? = nil
     var last: Bool
 
     private var icon: String {
@@ -508,6 +516,12 @@ private struct DeviceRow: View {
                     }
                     Text(([device.ip] + device.services).joined(separator: " · "))
                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if let connection {
+                        Label(connection.label, systemImage: connection == .wired ? "cable.connector" : "wifi")
+                            .font(.caption)
+                            .foregroundStyle(connection.isWeak ? Color.orange : .secondary)
+                            .lineLimit(1)
+                    }
                     if let mac = device.mac {
                         HStack(spacing: 6) {
                             Text(mac).font(.caption2.monospaced()).foregroundStyle(.secondary)
@@ -543,6 +557,7 @@ private struct DeviceRow: View {
                 .init(label: "MAC Address", value: device.mac),
                 .init(label: "Manufacturer", value: device.manufacturer),
                 .init(label: "Services", value: device.services.joined(separator: ", ").nilIfEmpty),
+                .init(label: "Connection", value: connection?.label),
             ])
             if !last { Divider() }
         }
@@ -718,21 +733,25 @@ private struct GatewayDeviceCard: View {
     }
 }
 
-/// Uptime and DHCP pool use, read from the main AirPort with its base station password.
+/// Uptime, DHCP pool use, problems and Wi-Fi clients, read from an AirPort with its base station password.
 private struct AirPortStatusCard: View {
     @Environment(DashboardModel.self) private var model
     @Environment(AppSettings.self) private var settings
+    var station: BaseStation
+    var isMain: Bool
 
     var body: some View {
-        if let a = model.airportStatus {
+        if let a = model.airportStatuses[station.id] {
             DetailCard(title: "Status", systemImage: "cpu") {
                 DetailRow(key: "Up for", value: a.uptimeText, mono: false)
                 DetailRow(key: "Last restart", value: a.lastRestart?.formatted(date: .abbreviated, time: .shortened), mono: false)
-                DetailRow(key: "DHCP pool", value: a.poolSummary, mono: false,
-                          tint: a.poolNearlyFull ? .red : nil)
-                DetailRow(key: "DHCP range", value: a.rangeStart.flatMap { s in a.rangeEnd.map { "\(s) – \($0)" } })
-                DetailRow(key: "Lease time", value: a.leaseTime.map(NetworkReport.durationText), mono: false)
-                DetailRow(key: "Reservations", value: "\(a.reservations)")
+                if a.poolSize != nil, isMain || !a.leases.isEmpty {
+                    DetailRow(key: "DHCP pool", value: a.poolSummary, mono: false,
+                              tint: a.poolNearlyFull ? .red : nil)
+                    DetailRow(key: "DHCP range", value: a.rangeStart.flatMap { s in a.rangeEnd.map { "\(s) – \($0)" } })
+                    DetailRow(key: "Lease time", value: a.leaseTime.map(NetworkReport.durationText), mono: false)
+                    DetailRow(key: "Reservations", value: "\(a.reservations)")
+                }
                 DetailRow(key: "Problems", value: a.problems.isEmpty ? "None" : a.problems.joined(separator: "; "),
                           mono: false, tint: a.problems.isEmpty ? .green : .red)
                 if let w = a.wirelessSummary {
@@ -742,14 +761,14 @@ private struct AirPortStatusCard: View {
                           tint: a.weakClients.isEmpty ? nil : .orange, last: a.weakClients.isEmpty)
                 if !a.weakClients.isEmpty {
                     ForEach(Array(a.weakClients.prefix(8).enumerated()), id: \.offset) { i, c in
-                        DetailRow(key: a.hostname(forMAC: c.mac) ?? c.mac,
+                        DetailRow(key: model.clientName(c.mac),
                                   value: [c.rssi.map { "\($0) dBm" }, c.txRateMbps.map { "\($0) Mbps" }].compactMap { $0 }.joined(separator: " · "),
                                   tint: .orange, last: i == min(8, a.weakClients.count) - 1)
                     }
                 }
             }
             if !a.meaningfulLog.isEmpty {
-                DisclosureGroup("AirPort system log (\(a.meaningfulLog.count) lines)") {
+                DisclosureGroup("System log (\(a.meaningfulLog.count) lines)") {
                     Text(a.meaningfulLog.suffix(60).joined(separator: "\n"))
                         .font(.caption2.monospaced())
                         .textSelection(.enabled)
@@ -759,12 +778,37 @@ private struct AirPortStatusCard: View {
                 }
                 .font(.subheadline)
             }
-        } else if let e = model.airportStatusError {
-            Label("Couldn't read the AirPort's status: \(e)", systemImage: "exclamationmark.triangle.fill")
+        } else if let e = model.airportStatusErrors[station.id] {
+            Label("Couldn't read this AirPort's status: \(e)", systemImage: "exclamationmark.triangle.fill")
                 .font(.caption).foregroundStyle(.orange)
         } else if settings.airportPassword.isEmpty {
-            Text("Add the AirPort's base station password in Settings to see its uptime and DHCP leases.")
+            Text("Add the AirPort's base station password in Settings to see its uptime, \(isMain ? "DHCP leases, " : "")Wi-Fi clients and \(isMain ? "" : "confirmed ")backhaul.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Everything connected to a base station's Wi-Fi, from its own client list, shown like Devices on Network.
+private struct WiFiClientsCard: View {
+    @Environment(DashboardModel.self) private var model
+    var station: BaseStation
+
+    var body: some View {
+        let devices = model.wifiDevices(of: station)
+        if !devices.isEmpty {
+            VStack(alignment: .leading, spacing: 10) {
+                Label("Wi-Fi Clients (\(devices.count))", systemImage: "wifi")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                VStack(spacing: 0) {
+                    ForEach(Array(devices.enumerated()), id: \.offset) { i, d in
+                        DeviceRow(device: d, name: model.displayName(of: d),
+                                  role: model.role(of: d), connection: model.connection(of: d), last: i == devices.count - 1)
+                    }
+                }
+                .padding(.horizontal, 14)
+                .background(Color.cardBackground, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+            }
         }
     }
 }

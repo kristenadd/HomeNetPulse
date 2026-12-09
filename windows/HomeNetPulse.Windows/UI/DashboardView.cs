@@ -174,7 +174,7 @@ namespace HomeNetPulse.UI
                 var route = Route.Station(s.Id);
                 var text = V(2, T(s.Name, 13, FontWeights.SemiBold),
                     T(new[] { s.IPAddress ?? "resolving…", s.Ping?.ShortSummary }.JoinNonEmpty(" · "), 12, color: Palette.PingTint(s.Ping) ?? Palette.Secondary, tabular: true),
-                    T(new[] { s.ModelName, M.MainRouter != null && s.BackhaulTo(M.MainRouter) is BaseStation.Backhaul bh ? bh.Label + " backhaul" : null }.JoinNonEmpty(" · "), 11, color: Palette.Secondary));
+                    T(new[] { s.ModelName, M.BackhaulOf(s) is BaseStation.Backhaul bh ? bh.Label + " backhaul" : null }.JoinNonEmpty(" · "), 11, color: Palette.Secondary));
                 if (M.IsConnected(s) && M.WiFi != null) text.Children.Add(Margin(ConnectedBadge(M.WiFi, compact: w.Compact), top: 2));
                 var row = Row(12, NodeIcon(Glyph.Extender, s.Health, 32), Flex(text), HealthPill(s.Health),
                               ManageAirPortButton(compact: true), DetailsButton(() => w.Open(route), iconOnly: w.Compact));

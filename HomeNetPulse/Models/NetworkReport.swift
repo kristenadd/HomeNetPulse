@@ -36,10 +36,12 @@ enum NetworkReport {
         r.blank()
         var text = r.text + network(m)
         // The AirPort's log only covers about half an hour, so keep it with the event.
-        if let a = m.airportStatus, !a.meaningfulLog.isEmpty {
+        for station in [m.mainRouter].compactMap({ $0 }) + m.extenders {
+            guard let a = m.airportStatuses[station.id], !a.meaningfulLog.isEmpty else { continue }
+            let count = station.id == m.mainRouter?.id ? 80 : 40
             var l = Report()
-            l.section("Main AirPort system log (last \(min(80, a.meaningfulLog.count)) lines, AirPort's local time; DHCP renewal details left out)")
-            text += l.text + a.meaningfulLog.suffix(80).joined(separator: "\n") + "\n"
+            l.section("\(station.name) system log (last \(min(count, a.meaningfulLog.count)) lines, AirPort's local time; DHCP renewal details left out)")
+            text += l.text + a.meaningfulLog.suffix(count).joined(separator: "\n") + "\n"
         }
         return text
     }
@@ -193,7 +195,7 @@ enum NetworkReport {
         r.line("IP address", s.ipAddress)
         r.line("Ping", s.ping.map(pingText))
         r.line("Admin port 5009", s.adminPortError.map { "FAILED: \($0)" } ?? s.adminPortLatencyMs.map { String(format: "reachable, %.0f ms", $0) })
-        if !isMain, let main = m.mainRouter, let backhaul = s.backhaul(to: main) {
+        if !isMain, let backhaul = m.backhaul(of: s) {
             r.line("Backhaul", "\(backhaul.label). \(backhaul.explanation)")
         }
         r.line("Wi-Fi network", s.networkName)
@@ -202,26 +204,28 @@ enum NetworkReport {
         r.line("Ethernet MAC", s.ethernetMAC)
         r.line("Wireless MAC", s.wirelessMAC)
         r.line("This device is connected to it", m.isConnected(s) ? "Yes" : "No")
-        if isMain, let a = m.airportStatus {
+        if let a = m.airportStatuses[s.id] {
             r.sub("Status read from the AirPort (\(timestamp(a.readAt)))")
             r.item("Firmware (reported)", a.firmware)
             if let up = a.uptimeText {
                 r.item("Up for", up + (a.lastRestart.map { " (last restarted \(timestamp($0)))" } ?? ""))
             }
-            r.item("DHCP pool", a.poolSummary.map { $0 + (a.poolNearlyFull ? " (NEARLY FULL: new devices may not get an address)" : "") })
-            r.item("DHCP range", a.rangeStart.flatMap { start in a.rangeEnd.map { "\(start) – \($0)" } })
-            r.item("Lease time", a.leaseTime.map(durationText))
-            r.item("Reservations", "\(a.reservations)")
+            if a.poolSize != nil, isMain || !a.leases.isEmpty {
+                r.item("DHCP pool", a.poolSummary.map { $0 + (a.poolNearlyFull ? " (NEARLY FULL: new devices may not get an address)" : "") })
+                r.item("DHCP range", a.rangeStart.flatMap { start in a.rangeEnd.map { "\(start) – \($0)" } })
+                r.item("Lease time", a.leaseTime.map(durationText))
+                r.item("Reservations", "\(a.reservations)")
+            }
             r.item("Problems reported by the AirPort", a.problems.isEmpty ? "None" : a.problems.joined(separator: "; "))
             if let w = a.wirelessSummary {
                 r.item("Wi-Fi clients", "\(a.wirelessClientCount) (\(w))")
                 let weak = a.weakClients
                 r.item("Weak Wi-Fi signal (≤ \(AirPortStatus.weakSignal) dBm)", weak.isEmpty ? "None" : weak.map { c in
-                    "\(a.hostname(forMAC: c.mac) ?? c.mac) \(c.rssi.map { "\($0) dBm" } ?? "")"
+                    "\(m.clientName(c.mac)) \(c.rssi.map { "\($0) dBm" } ?? "")"
                         + (c.txRateMbps.map { ", \($0) Mbps" } ?? "")
                 }.joined(separator: "; "))
             }
-        } else if isMain, let e = m.airportStatusError {
+        } else if let e = m.airportStatusErrors[s.id] {
             r.line("AirPort status", "Couldn't read: \(e)")
         }
         r.line("Bonjour TXT", s.txt.keys.sorted().map { "\($0)=\(s.txt[$0] ?? "")" }.joined(separator: ", ").nilIfEmpty)
@@ -245,6 +249,7 @@ enum NetworkReport {
                 d.manufacturer,
                 d.latencyMs.map { String(format: "%.0f ms", $0) },
                 d.services.isEmpty ? nil : d.services.joined(separator: ", "),
+                m.connection(of: d)?.label,
             ].compactMap { $0 }
             r.item(d.ip, parts.joined(separator: " · "))
         }
