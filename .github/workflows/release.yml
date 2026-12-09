@@ -139,8 +139,7 @@ jobs:
           zip="windows/bin/HomeNetPulse-$VERSION-windows.zip"
           key="$RUNNER_TEMP/windows-update-key.pem"
           trap 'rm -f "$key"' EXIT
-          printf '%s
-' "$WINDOWS_UPDATE_KEY" > "$key"
+          echo "$WINDOWS_UPDATE_KEY" > "$key"
           openssl dgst -sha256 -sign "$key" -out "$zip.sig" "$zip"
 
       - name: Check the signature with the app's public key
