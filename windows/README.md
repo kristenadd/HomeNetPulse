@@ -10,6 +10,7 @@ It's WPF on .NET Framework 4.8, which ships with Windows, so the app is a single
 | `Services/*.swift` | `Services/*.cs` |
 | `Views/*.swift` (SwiftUI) | `UI/*.cs` (WPF views built in code) |
 | `HomeNetPulseTests` | `../HomeNetPulse.Windows.Tests/Tests.cs` |
+| Sparkle | `HomeNetPulseUpdater/` (the updater exe) and `Shared/UpdatePackage.cs` (signature check and release URLs, compiled into both exes) |
 
 ## Building
 
@@ -44,7 +45,7 @@ The manufacturer table (`../HomeNetPulse/Resources/manuf.tsv`) and the app icon 
 | Menu bar extra | Template icon + latency, popover | Notification-area icon (monochrome when healthy, orange / red otherwise, or the latency in ms), popup with the same chain, right-click menu |
 | Launch at login | `SMAppService` | `HKCU\…\Run` entry; started at sign-in it opens in the notification area (`--background`) |
 | Manage AirPort | AirPort Utility | AirPort Utility 5.6 for Windows if it's installed (`AirPort\APUtil.exe`), else Apple's download page |
-| Updates | Sparkle | Checks the latest GitHub release for an asset whose name mentions Windows (e.g. `HomeNetPulse-1.2.0-windows.zip`) and offers to download it; `scripts/install-windows.ps1` installs it. The release workflow builds and attaches that zip to every release. |
+| Updates | Sparkle | Checks the latest GitHub release daily. **Install Update** hands the version to `HomeNetPulseUpdater.exe`, which downloads the zip and its signature from GitHub, verifies them, closes the app, swaps in the new exe and reopens it; the app then updates the updater from the zip. See the main README's Updates section. |
 | Dark mode | System appearance | Follows Windows' app mode, including the title bar |
 
 Like the Mac app, closing the window keeps monitoring while the notification-area icon is on, and only one copy runs at a time: launching it again brings the window forward.
@@ -52,3 +53,16 @@ Like the Mac app, closing the window keeps monitoring while the notification-are
 ## Screenshots and UI review
 
 `HomeNetPulse.exe --snapshot <folder> [--wait 30] [--theme light|dark]` checks the network for a while, then saves PNGs of the dashboard, every details page, the tray popup and Settings, plus the text report, and quits.
+
+## Testing an update
+
+The Debug updater (only) takes `--feed <folder>` in place of GitHub, so the whole update can be tried locally with two Debug builds:
+
+```powershell
+./build.ps1 -Configuration Debug -Version 1.0.0 -Build 1   # copy bin/Debug/*.exe to a test folder and run HomeNetPulse.exe there
+./build.ps1 -Configuration Debug -Version 1.0.1 -Build 2 -Zip
+openssl dgst -sha256 -sign windows-update-key.pem -out <feed>/HomeNetPulse-1.0.1-windows.zip.sig <feed>/HomeNetPulse-1.0.1-windows.zip
+<test folder>/HomeNetPulseUpdater.exe --version 1.0.1 --feed <feed>
+```
+
+`HomeNetPulseUpdater.exe --verify <zip> <sig>` exits with 0 when the release key signed the zip; the release workflow uses it.

@@ -49,6 +49,8 @@ static class Tests
             ("MdnsRecords", MdnsRecords),
             ("FormEncoding", FormEncoding),
             ("UpdaterVersions", UpdaterVersions),
+            ("UpdateSignature", UpdateSignature),
+            ("UpdateUrls", UpdateUrls),
             ("GatewaySystemInfo", GatewaySystemInfoTest),
             ("NATTable", NATTableTest),
             ("AirPortHeader", AirPortHeader),
@@ -361,6 +363,46 @@ static class Tests
         True(!Updater.IsNewer("1.0.0", "1.0.0"), "same");
         True(Updater.IsNewer("2.0", "1.9.9"), "major");
         True(!Updater.IsNewer("1.0.1", "1.0.2"), "older");
+        True(HomeNetPulse.Update.UpdatePackage.IsNewer("1.0.8", "1.0.7 (11)"), "file version with build");
+        True(!HomeNetPulse.Update.UpdatePackage.IsNewer("1.0.7", "1.0.7.11"), "four-part version");
+    }
+
+    /// The updater installs only what the release key signed.
+    static void UpdateSignature()
+    {
+        var data = Encoding.UTF8.GetBytes("HomeNetPulse-1.2.3-windows.zip contents");
+        using (var rsa = new System.Security.Cryptography.RSACng(3072))
+        {
+            var key = rsa.ExportParameters(false);
+            var sig = rsa.SignData(data, System.Security.Cryptography.HashAlgorithmName.SHA256, System.Security.Cryptography.RSASignaturePadding.Pkcs1);
+            True(HomeNetPulse.Update.UpdatePackage.Verify(data, sig, key), "valid signature");
+            var tampered = (byte[])data.Clone(); tampered[0] ^= 1;
+            True(!HomeNetPulse.Update.UpdatePackage.Verify(tampered, sig, key), "changed data");
+            var badSig = (byte[])sig.Clone(); badSig[10] ^= 1;
+            True(!HomeNetPulse.Update.UpdatePackage.Verify(data, badSig, key), "changed signature");
+            True(!HomeNetPulse.Update.UpdatePackage.Verify(data, sig), "other key (the release key)");
+        }
+        True(!HomeNetPulse.Update.UpdatePackage.Verify(data, null), "no signature");
+        True(!HomeNetPulse.Update.UpdatePackage.Verify(data, new byte[384]), "zero signature");
+        Eq(384, HomeNetPulse.Update.UpdatePackage.PublicKey.Modulus.Length, "release key is RSA-3072");
+    }
+
+    /// Downloads come only from the repo's GitHub releases.
+    static void UpdateUrls()
+    {
+        Eq("https://github.com/kristenadd/HomeNetPulse/releases/download/v1.2.3/HomeNetPulse-1.2.3-windows.zip",
+            HomeNetPulse.Update.UpdatePackage.ZipUrl("1.2.3").ToString(), "zip URL");
+        Eq("https://github.com/kristenadd/HomeNetPulse/releases/download/v1.2.3/HomeNetPulse-1.2.3-windows.zip.sig",
+            HomeNetPulse.Update.UpdatePackage.SignatureUrl("1.2.3").ToString(), "signature URL");
+        foreach (var bad in new[] { "1.2", "1.2.3.4", "v1.2.3", "1.2.3/../x", "1.2.3?x", "", null })
+            True(!HomeNetPulse.Update.UpdatePackage.IsValidVersion(bad), "rejects version " + (bad ?? "null"));
+        True(HomeNetPulse.Update.UpdatePackage.IsAllowedHost(new Uri("https://github.com/x")), "github.com");
+        True(HomeNetPulse.Update.UpdatePackage.IsAllowedHost(new Uri("https://release-assets.githubusercontent.com/x")), "GitHub download host");
+        True(HomeNetPulse.Update.UpdatePackage.IsAllowedHost(new Uri("https://objects.githubusercontent.com/x")), "GitHub objects host");
+        True(!HomeNetPulse.Update.UpdatePackage.IsAllowedHost(new Uri("http://github.com/x")), "plain http");
+        True(!HomeNetPulse.Update.UpdatePackage.IsAllowedHost(new Uri("https://github.com.evil.example/x")), "look-alike host");
+        True(!HomeNetPulse.Update.UpdatePackage.IsAllowedHost(new Uri("https://evilgithubusercontent.com/x")), "suffix without dot");
+        True(!HomeNetPulse.Update.UpdatePackage.IsAllowedHost(new Uri("https://github.com:8443/x")), "other port");
     }
 
     static void GatewaySystemInfoTest()

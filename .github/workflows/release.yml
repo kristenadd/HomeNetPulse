@@ -1,10 +1,12 @@
 # Builds, signs and releases HomeNet Pulse:
 #   - Mac: Developer ID–signed, notarized and stapled DMG
 #   - iPhone / iPad: ad-hoc .ipa for the team's registered devices, uploaded to Firebase App Distribution
-#   - Windows: HomeNetPulse-X.Y.Z-windows.zip (windows/build.ps1, tests included)
+#   - Windows: HomeNetPulse-X.Y.Z-windows.zip (windows/build.ps1, tests included: HomeNetPulse.exe and
+#     HomeNetPulseUpdater.exe) and its signature, HomeNetPulse-X.Y.Z-windows.zip.sig
 # then tags vX.Y.Z and publishes a GitHub release with all three, plus the signed Sparkle feed
 # (appcast.xml) that installed Mac copies check daily (…/releases/latest/download/appcast.xml).
-# The Windows app checks the latest release for the -windows.zip.
+# The Windows app checks the latest release for the -windows.zip; HomeNetPulseUpdater.exe installs it
+# only if the .sig verifies.
 #
 # Runs on every push to main (not for docs or local-only scripts), or by hand (Actions ▸ Release ▸
 # Run workflow). Jobs: version (works out X.Y.Z) → windows (builds the zip) → release (macOS:
@@ -27,6 +29,9 @@
 # and, set by hand (not SigningSecrets):
 #   SPARKLE_PRIVATE_KEY   EdDSA key that signs Mac updates; its public half is SUPublicEDKey in
 #                         project.yml. The original is in the login keychain (Sparkle account HomeNetPulse).
+#   WINDOWS_UPDATE_KEY    RSA-3072 private key (PEM) that signs the Windows zip; its public half is
+#                         PublicKeyModulus in windows/Shared/UpdatePackage.cs. Backed up in
+#                         ~/Projects/Certificates/manual/HomeNetPulse/windows-update-key.pem.
 # Variables:
 #   IOS_BUNDLE_ID, FIREBASE_PROJECT_NUMBER, FIREBASE_IOS_APP_ID    set by SigningSecrets
 #   FIREBASE_GROUPS   optional: tester group aliases to invite on every release (comma-separated)
@@ -125,10 +130,32 @@ jobs:
         shell: powershell
         run: ./windows/build.ps1 -Version $env:VERSION -Build $env:BUILD_NUMBER -Test -Zip
 
+      - name: Sign the Windows update
+        shell: bash
+        env:
+          WINDOWS_UPDATE_KEY: ${{ secrets.WINDOWS_UPDATE_KEY }}
+        run: |
+          [ -n "$WINDOWS_UPDATE_KEY" ] || { echo "::error::WINDOWS_UPDATE_KEY isn't set (see the comment at the top of this workflow)"; exit 1; }
+          zip="windows/bin/HomeNetPulse-$VERSION-windows.zip"
+          key="$RUNNER_TEMP/windows-update-key.pem"
+          trap 'rm -f "$key"' EXIT
+          printf '%s
+' "$WINDOWS_UPDATE_KEY" > "$key"
+          openssl dgst -sha256 -sign "$key" -out "$zip.sig" "$zip"
+
+      - name: Check the signature with the app's public key
+        shell: powershell
+        run: |
+          $zip = "windows/bin/HomeNetPulse-$env:VERSION-windows.zip"
+          $p = Start-Process -FilePath windows/bin/Release/HomeNetPulseUpdater.exe -ArgumentList "--verify", $zip, "$zip.sig" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { Write-Output "::error::The signature doesn't match the public key in windows/Shared/UpdatePackage.cs (exit $($p.ExitCode)). Is WINDOWS_UPDATE_KEY the right key?"; exit 1 }
+
       - uses: actions/upload-artifact@v4
         with:
           name: windows
-          path: windows/bin/HomeNetPulse-${{ env.VERSION }}-windows.zip
+          path: |
+            windows/bin/HomeNetPulse-${{ env.VERSION }}-windows.zip
+            windows/bin/HomeNetPulse-${{ env.VERSION }}-windows.zip.sig
           if-no-files-found: error
           retention-days: 7
 
@@ -258,8 +285,8 @@ jobs:
         run: |
           cd build/release
           dmg="HomeNetPulse-$VERSION.dmg" ipa="HomeNetPulse-$VERSION-ios.ipa" zip="HomeNetPulse-$VERSION-windows.zip"
-          shasum -a 256 "$dmg" "$ipa" "$zip" > "HomeNetPulse-$VERSION.sha256"
-          gh release create "v$VERSION" "$dmg" "$ipa" "$zip" "HomeNetPulse-$VERSION.sha256" appcast.xml \
+          shasum -a 256 "$dmg" "$ipa" "$zip" "$zip.sig" > "HomeNetPulse-$VERSION.sha256"
+          gh release create "v$VERSION" "$dmg" "$ipa" "$zip" "$zip.sig" "HomeNetPulse-$VERSION.sha256" appcast.xml \
             --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
             --title "HomeNet Pulse $VERSION" --notes-file notes.md
 

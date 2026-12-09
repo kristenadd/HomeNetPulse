@@ -44,7 +44,7 @@ function Find-Csc {
 $csc = Find-Csc
 $refDir = Join-Path ${env:ProgramFiles(x86)} "Reference Assemblies\Microsoft\Framework\.NETFramework\v4.8"
 if (-not (Test-Path $refDir)) { throw ".NET Framework 4.8 reference assemblies not found at $refDir (install the .NET Framework 4.8 targeting pack)." }
-$refs = "mscorlib System System.Core System.Xml System.Xaml WindowsBase PresentationCore PresentationFramework System.Net.Http System.Runtime.Serialization System.Windows.Forms System.Drawing" -split " " |
+$refs = "mscorlib System System.Core System.Xml System.Xaml WindowsBase PresentationCore PresentationFramework System.Net.Http System.Runtime.Serialization System.Windows.Forms System.Drawing System.IO.Compression" -split " " |
     ForEach-Object { "-r:" + (Join-Path $refDir "$_.dll") }
 $wpf = Join-Path $refDir "System.Windows.Presentation.dll"
 if (Test-Path $wpf) { $refs += "-r:$wpf" }
@@ -70,21 +70,27 @@ $common = @("-nologo", "-langversion:latest", "-noconfig", "-nostdlib", "-utf8ou
 if ($Configuration -eq "Debug") { $common += @("-define:DEBUG;TRACE", "-debug:portable", "-optimize-") }
 else { $common += @("-define:TRACE", "-debug:portable", "-optimize+") }
 
-$exe = Join-Path $out "HomeNetPulse.exe"
-$sources = @(Get-ChildItem -Path $src -Filter *.cs -Recurse | ForEach-Object { $_.FullName }) + $info
+function Get-Sources($dir) { @(Get-ChildItem -Path $dir -Filter *.cs -Recurse | ForEach-Object { $_.FullName }) }
+# Shared/ (update signing and URLs) is compiled into both the app and the updater.
+$shared = Get-Sources (Join-Path $root "Shared")
 $icon = Join-Path $src "Assets\AppIcon.ico"
-$cscArgs = $common + @(
-    "-target:winexe",
-    "-out:$exe",
-    "-resource:$manuf,manuf.tsv",
-    "-resource:$icon,AppIcon.ico",
-    "-win32icon:$icon",
-    ("-win32manifest:" + (Join-Path $src "app.manifest"))
-) + $sources
+$manifest = "-win32manifest:" + (Join-Path $src "app.manifest")
+
+$exe = Join-Path $out "HomeNetPulse.exe"
+$cscArgs = $common + @("-target:winexe", "-out:$exe", "-resource:$manuf,manuf.tsv", "-resource:$icon,AppIcon.ico", "-win32icon:$icon", $manifest) +
+    (Get-Sources $src) + $shared + $info
 Write-Host "Compiling HomeNetPulse.exe ($Configuration, $Version build $Build)..."
 & $csc @cscArgs | Out-Host
 if ($LASTEXITCODE -ne 0) { throw "Build failed." }
 Write-Host "Built $exe"
+
+$updaterExe = Join-Path $out "HomeNetPulseUpdater.exe"
+$cscArgs = $common + @("-target:winexe", "-out:$updaterExe", "-resource:$icon,AppIcon.ico", "-win32icon:$icon", $manifest) +
+    (Get-Sources (Join-Path $root "HomeNetPulseUpdater")) + $shared + $info
+Write-Host "Compiling HomeNetPulseUpdater.exe..."
+& $csc @cscArgs | Out-Host
+if ($LASTEXITCODE -ne 0) { throw "Updater build failed." }
+Write-Host "Built $updaterExe"
 
 if ($Test) {
     $testExe = Join-Path $out "HomeNetPulse.Tests.exe"
@@ -98,6 +104,6 @@ if ($Test) {
 if ($Zip) {
     $zipPath = Join-Path $root "bin\HomeNetPulse-$Version-windows.zip"
     if (Test-Path $zipPath) { Remove-Item $zipPath }
-    Compress-Archive -Path $exe -DestinationPath $zipPath
+    Compress-Archive -Path $exe, $updaterExe -DestinationPath $zipPath
     Write-Host "Packaged $zipPath"
 }

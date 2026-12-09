@@ -36,6 +36,7 @@ namespace HomeNetPulse
             public string Version;       // "1.2.0"
             public string PageUrl;       // the release page
             public string DownloadUrl;   // the Windows asset, when the release has one
+            public bool HasSignedWindowsBuild;   // the zip and its .sig, which HomeNetPulseUpdater installs
             public string Error;
         }
 
@@ -53,7 +54,7 @@ namespace HomeNetPulse
                     var release = Json.Parse<Release>(await resp.Content.ReadAsStringAsync());
                     if (release?.Tag == null) return new Result { Error = "The release feed couldn't be read." };
                     var version = release.Tag.TrimStart('v', 'V');
-                    var asset = release.Assets?.FirstOrDefault(a => a.Name.ContainsCI("windows") || a.Name.ContainsCI("-win")
+                    var asset = release.Assets?.FirstOrDefault(a => !a.Name.EndsWith(".sig", StringComparison.OrdinalIgnoreCase) && a.Name.ContainsCI("windows") || a.Name.ContainsCI("-win")
                         || a.Name.EndsWith(".msi", StringComparison.OrdinalIgnoreCase) || a.Name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase));
                     return new Result
                     {
@@ -61,6 +62,9 @@ namespace HomeNetPulse
                         Version = version,
                         PageUrl = release.HtmlUrl,
                         DownloadUrl = asset?.Url,
+                        HasSignedWindowsBuild = HomeNetPulse.Update.UpdatePackage.IsValidVersion(version)
+                            && release.Assets?.Any(a => a.Name == HomeNetPulse.Update.UpdatePackage.ZipName(version)) == true
+                            && release.Assets?.Any(a => a.Name == HomeNetPulse.Update.UpdatePackage.ZipName(version) + ".sig") == true,
                     };
                 }
             }
@@ -70,13 +74,6 @@ namespace HomeNetPulse
             }
         }
 
-        public static bool IsNewer(string candidate, string current)
-        {
-            int[] Parse(string v) => v.Split('.').Select(p => int.TryParse(new string(p.TakeWhile(char.IsDigit).ToArray()), out var n) ? n : 0)
-                .Concat(new[] { 0, 0, 0 }).Take(3).ToArray();
-            var a = Parse(candidate); var b = Parse(current);
-            for (int i = 0; i < 3; i++) if (a[i] != b[i]) return a[i] > b[i];
-            return false;
-        }
+        public static bool IsNewer(string candidate, string current) => HomeNetPulse.Update.UpdatePackage.IsNewer(candidate, current);
     }
 }

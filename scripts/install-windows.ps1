@@ -4,12 +4,13 @@
 
 .DESCRIPTION
   Downloads HomeNetPulse-X.Y.Z-windows.zip from the release, checks it against the release's
-  SHA-256 list, quits the running copy, and installs HomeNetPulse.exe for the current user in
+  SHA-256 list, quits the running copy, and installs HomeNetPulse.exe (and, in releases that have it,
+  HomeNetPulseUpdater.exe, which installs later updates from inside the app) for the current user in
   %LOCALAPPDATA%\Programs\HomeNet Pulse (no administrator rights needed). It adds a Start menu
   shortcut and an entry in Settings > Apps, keeps "Launch at sign-in" pointing at the installed
   copy, and opens the app.
 
-  Run it again to update. Settings, history and the gateway access code are stored separately
+  Run it again to update (or use Check for Updates in the app). Settings, history and the gateway access code are stored separately
   (%APPDATA%\HomeNetPulse, %LOCALAPPDATA%\HomeNetPulse, Credential Manager), so updating or
   uninstalling keeps them.
 
@@ -102,16 +103,27 @@ try {
     $info = (Get-Item $newExe).VersionInfo
     if ($info.ProductVersion -notlike "$ver*") { throw "$zipName contains version $($info.ProductVersion), expected $ver." }
 
-    # Replace the installed copy
+    # Replace the installed copy: the app and (in releases that have it) HomeNetPulseUpdater.exe, which
+    # installs later updates from inside the app.
     Stop-App | Out-Null
+    Get-Process -Name HomeNetPulseUpdater -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -like "$installDir\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
     New-Item -ItemType Directory -Force -Path $installDir | Out-Null
-    $staged = "$exe.new"
-    Copy-Item -Path $newExe -Destination $staged -Force
-    for ($i = 0; ; $i++) {
-        try { Move-Item -Path $staged -Destination $exe -Force; break }
-        catch { if ($i -ge 20) { throw "Couldn't replace $exe; is it still running? ($($_.Exception.Message))" }; Start-Sleep -Milliseconds 500 }
+    foreach ($name in "HomeNetPulse.exe", "HomeNetPulseUpdater.exe") {
+        $source = Join-Path $tmp "x\$name"
+        if (-not (Test-Path $source)) { continue }
+        $target = Join-Path $installDir $name
+        Copy-Item -Path $source -Destination "$target.new" -Force
+        for ($i = 0; ; $i++) {
+            try { Move-Item -Path "$target.new" -Destination $target -Force; break }
+            catch { if ($i -ge 20) { throw "Couldn't replace $target; is it still running? ($($_.Exception.Message))" }; Start-Sleep -Milliseconds 500 }
+        }
+        Unblock-File -Path $target -ErrorAction SilentlyContinue
     }
-    Unblock-File -Path $exe -ErrorAction SilentlyContinue
+    # Leftovers of an earlier in-app update
+    foreach ($name in "HomeNetPulseUpdate.zip", "HomeNetPulseUpdate.zip.sig", "HomeNetPulse.exe.old") {
+        Remove-Item -Path (Join-Path $installDir $name) -Force -ErrorAction SilentlyContinue
+    }
 
     # Start menu shortcut
     $shell = New-Object -ComObject WScript.Shell

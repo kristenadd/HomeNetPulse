@@ -27,7 +27,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 1.0.7    # 
 powershell -ExecutionPolicy Bypass -File scripts\install-windows.ps1 -Uninstall
 ```
 
-This downloads the Windows zip from the GitHub release, checks it against the release's SHA-256 list, quits any running release copy and installs `HomeNetPulse.exe` for the current user in `%LOCALAPPDATA%\Programs\HomeNet Pulse` (no administrator rights). It adds a Start menu shortcut and an entry in **Settings ▸ Apps** that uninstalls it, keeps *Launch at sign-in* pointing at the installed copy, and opens the app. Run it again to update. Settings, history and the gateway access code are kept when updating or uninstalling. As on the Mac, only release builds are installed; Debug builds (`windows/build.ps1 -Configuration Debug`) are a separate app, **HomeNet Pulse (Debug)**.
+This downloads the Windows zip from the GitHub release, checks it against the release's SHA-256 list, quits any running release copy and installs `HomeNetPulse.exe` and `HomeNetPulseUpdater.exe` for the current user in `%LOCALAPPDATA%\Programs\HomeNet Pulse` (no administrator rights). It adds a Start menu shortcut and an entry in **Settings ▸ Apps** that uninstalls it, keeps *Launch at sign-in* pointing at the installed copy, and opens the app. After that the app updates itself (below); running the script again also updates it. Settings, history and the gateway access code are kept when updating or uninstalling. As on the Mac, only release builds are installed; Debug builds (`windows/build.ps1 -Configuration Debug`) are a separate app, **HomeNet Pulse (Debug)**.
 
 ## Building
 
@@ -77,7 +77,7 @@ Builds and installs HomeNet Pulse (the same app ID as the Firebase release, repl
 Every push to `main` runs `.github/workflows/release.yml`. It:
 
 1. works out the next version from the `vX.Y.Z` tags (`scripts/next-version.sh`): patch + 1, or `#minor` / `#major` in a commit message. Raise `MARKETING_VERSION` in `project.yml` to jump ahead. The build number is the Actions run number.
-2. builds, tests and zips the Windows app on a Windows runner (`windows/build.ps1 -Test -Zip`). If that fails, nothing is released.
+2. builds, tests and zips the Windows app on a Windows runner (`windows/build.ps1 -Test -Zip`), signs the zip with `WINDOWS_UPDATE_KEY` and checks the signature with the key built into the updater. If that fails, nothing is released.
 3. on a macOS runner, registers Firebase testers' iPhones and iPads with Apple (fastlane `sync_devices`).
 4. builds the ad-hoc iPhone/iPad `.ipa` (`scripts/release-ios.sh`) and the Developer ID–signed, notarized and stapled Mac DMG (`scripts/release-mac.sh`).
 5. writes the signed Sparkle update feed for the Mac (`scripts/make-appcast.sh`), with the commit messages since the previous release as the release notes.
@@ -92,7 +92,9 @@ Settings shows the installed version and build at the bottom.
 ### Updates
 
 - **Mac:** the app checks daily with [Sparkle](https://sparkle-project.org) and offers to install new releases. It reads `appcast.xml` from the newest release (`…/releases/latest/download/appcast.xml`), so publishing a release is all it takes. Settings has the automatic-check toggle and **Check for Updates…**, which is also in the app menu while the main window is open. The Debug app never updates itself.
-- **Windows:** the app checks the latest GitHub release daily for a newer `-windows.zip` and offers to download it. It isn't code-signed, so Windows SmartScreen may warn the first time a new download runs.
+- **Windows:** the app checks the latest GitHub release daily and offers **Install Update**. That starts `HomeNetPulseUpdater.exe` (installed beside the app), which downloads `HomeNetPulse-X.Y.Z-windows.zip` and its `.sig` from the release (GitHub only), checks the signature and the version in the new exe, closes the app, replaces `HomeNetPulse.exe` and opens it again. The app then installs the new updater from the zip and deletes it. Nothing changes unless the download verifies, and only newer versions install. Local builds (build number 0) and the Debug app don't update themselves.
+  Updates downloaded this way don't carry the "downloaded from the internet" mark, so SmartScreen doesn't stop them. The exe isn't code-signed, so a zip downloaded in a browser may still get SmartScreen's warning the first time it runs.
+  The zip is signed (RSA-3072, PKCS#1 v1.5, SHA-256) with the `WINDOWS_UPDATE_KEY` secret; the public half is in `windows/Shared/UpdatePackage.cs`. The private key is backed up in `~/Projects/Certificates/manual/HomeNetPulse/windows-update-key.pem`. Keep it: without it, installed copies can't verify new updates and have to be updated once with `install-windows.ps1`. To set the secret again: `gh secret set WINDOWS_UPDATE_KEY < windows-update-key.pem`.
 - **iPhone and iPad:** Firebase App Distribution emails testers about each new release, and the App Tester app installs it.
 
 Sparkle only installs an update whose feed and DMG are signed with the private key matching `SUPublicEDKey` in `project.yml`, and whose app is signed by the same Developer ID team. The private key is in the login keychain (Sparkle account `HomeNetPulse`, made by `generate_keys --account HomeNetPulse`) and in the `SPARKLE_PRIVATE_KEY` repository secret. Keep a backup: if it's lost, installed copies can't verify new updates and have to be updated by hand once. To set the secret again after a build has fetched Sparkle:

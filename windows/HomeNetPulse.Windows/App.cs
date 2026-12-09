@@ -64,6 +64,8 @@ namespace HomeNetPulse
             if (!background || !Settings.ShowTrayIcon) MainWin.Present();
             Model.Start();
             ListenForSecondLaunch();
+            SelfUpdate.ListenForQuit(() => _app.Dispatcher.BeginInvoke(new Action(Quit)));
+            _ = SelfUpdate.FinishPendingUpdate();
             SystemEvents.UserPreferenceChanged += (s, e) => _app.Dispatcher.BeginInvoke(new Action(ThemeChanged));
             _ = AutoUpdateLoop();
             _app.Run();
@@ -165,7 +167,15 @@ namespace HomeNetPulse
                 if (userInitiated) Dialogs.Message(null, "Couldn't check for updates", result.Error);
                 return;
             }
-            if (result.Newer && result.DownloadUrl != null)
+            if (result.Newer && result.HasSignedWindowsBuild && SelfUpdate.CanInstall)
+            {
+                if (Dialogs.Confirm(null, $"{AppInfo.DisplayName} {result.Version} is available",
+                        $"You have version {AppInfo.Version}. Install the new version now? {AppInfo.DisplayName} closes while it updates, then opens again.",
+                        "Install Update")
+                    && !SelfUpdate.Start(result.Version))
+                    Dialogs.Message(null, "Couldn't start the updater", $"{HomeNetPulse.Update.UpdatePackage.UpdaterExe} is missing or couldn't be opened. Download the new version from the release page instead.");
+            }
+            else if (result.Newer && result.DownloadUrl != null)
             {
                 if (Dialogs.Confirm(null, $"{AppInfo.DisplayName} {result.Version} is available",
                         $"You have version {AppInfo.Version}. Download the new version now? Replace HomeNetPulse.exe with the one in the download, then start it again.",
