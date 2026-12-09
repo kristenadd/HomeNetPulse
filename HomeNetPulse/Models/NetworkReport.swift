@@ -114,6 +114,22 @@ enum NetworkReport {
         r.line("Web interface", m.routerReachable.map { $0 ? "Reachable" + (m.routerLatencyMs.map { String(format: ", %.0f ms", $0) } ?? "") : "Unreachable" })
         r.line("Ping from this device", m.routerPing.map(pingText))
         r.line("Error", m.routerError)
+        if let i = m.gatewayInfo {
+            r.line("Model", [i.manufacturer, i.model].compactMap { $0 }.joined(separator: " ").nilIfEmpty)
+            r.line("Firmware", i.firmware)
+            r.line("Hardware version", i.hardwareVersion)
+            if let up = i.uptimeText {
+                r.line("Up for", up + (i.lastRestart.map { " (last restarted \(timestamp($0)))" } ?? ""))
+            }
+        }
+        if let n = m.natTable {
+            r.line("NAT sessions", n.summary + " (read \(timestamp(n.readAt)))")
+            if !n.topHosts.isEmpty {
+                r.line("Most NAT sessions", n.topHosts.map { "\(natHostName($0.ip, m)) \($0.count)" }.joined(separator: ", "))
+            }
+        } else if let e = m.natTableError {
+            r.line("NAT sessions", "Couldn't read: \(e)")
+        }
         if let b = m.broadband {
             r.sub("Broadband")
             r.item("Line state", b.lineState)
@@ -215,6 +231,17 @@ enum NetworkReport {
         r.line("App", "\(AppInfo.displayName) \(appVersion)")
         r.blank()
         return r
+    }
+
+    /// "192.168.1.30 (Luke's Room)" when the address is a known device.
+    static func natHostName(_ ip: String, _ m: DashboardModel) -> String {
+        if let d = m.lanDevices.first(where: { $0.ip == ip }) { return "\(ip) (\(m.displayName(of: d)))" }
+        if let r = m.mainRouter, r.ipAddress == ip { return "\(ip) (\(r.name))" }
+        // With IP Passthrough the router behind the gateway uses the public address.
+        if ip == m.broadband?.wanIPv4 { return "\(ip) (\(m.mainRouter?.name ?? "your router"), via IP Passthrough)" }
+        if ip == m.settings.routerBaseURL?.host() || ip == "192.168.254.254" { return "\(ip) (the gateway itself)" }
+        if ip.hasPrefix("192.168.0.") { return "\(ip) (on the gateway's own network)" }
+        return ip
     }
 
     static func pingText(_ p: PingResult) -> String {

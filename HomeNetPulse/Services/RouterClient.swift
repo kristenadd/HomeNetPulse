@@ -131,6 +131,17 @@ actor RouterClient {
         return html
     }
 
+    /// Model, firmware and time since the last restart (cgi-bin/sysinfo.ha; no login needed).
+    func systemInfo() async throws -> GatewaySystemInfo {
+        GatewaySystemInfoParser.parse(try await page("cgi-bin/sysinfo.ha"))
+    }
+
+    /// The NAT session table (cgi-bin/nattable.ha; needs the access code). Nil if the page has no table.
+    func natTable() async throws -> NATTableSummary? {
+        let html = try await authenticatedPage("cgi-bin/nattable.ha")
+        return NATTableParser.parse(html)
+    }
+
     /// Optical module readings from cgi-bin/fiberstat.ha (temperature, Tx/Rx power, thresholds).
     func fiberStatus() async throws -> FiberStatus {
         FiberStatusParser.parse(try await authenticatedPage("cgi-bin/fiberstat.ha"))

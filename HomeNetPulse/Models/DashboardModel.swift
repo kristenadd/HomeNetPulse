@@ -40,6 +40,11 @@ final class DashboardModel {
     var broadband: BroadbandSummary?
     /// Optical module health (cgi-bin/fiberstat.ha).
     var fiber: FiberStatus?
+    /// Model, firmware and uptime (cgi-bin/sysinfo.ha).
+    var gatewayInfo: GatewaySystemInfo?
+    /// NAT session count (cgi-bin/nattable.ha); read every few minutes and whenever the gateway looks unwell.
+    var natTable: NATTableSummary?
+    var natTableError: String?
     var routerError: String?
     var devicePings: [DevicePing] = []
     var isRefreshing = false
@@ -428,6 +433,20 @@ final class DashboardModel {
         routerPing = await icmp
         if routerReachable == true, let f = try? await client.fiberStatus(), !f.metrics.isEmpty {
             fiber = f
+        }
+        if routerReachable == true, let info = try? await client.systemInfo(), info.uptime != nil || info.model != nil {
+            gatewayInfo = info
+        }
+        // The NAT table can be a big page, so don't ask a busy gateway for it every minute: every
+        // five minutes, or right away when the gateway looks unwell (that's when it matters).
+        if routerReachable == true, !settings.routerPassword.isEmpty,
+           gatewayHealth != .good || natTable.map({ Date().timeIntervalSince($0.readAt) > 5 * 60 }) ?? true {
+            do {
+                natTable = try await client.natTable()
+                natTableError = natTable == nil ? "No session table on the NAT Table page" : nil
+            } catch {
+                natTableError = error.localizedDescription
+            }
         }
         // Speed history needs a login, so only re-read it occasionally.
         if routerReachable == true, !settings.routerPassword.isEmpty,

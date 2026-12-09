@@ -73,6 +73,10 @@ struct GatewayDetailView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
 
+            if model.gatewayInfo != nil || model.natTable != nil || model.natTableError != nil {
+                GatewayDeviceCard()
+            }
+
             SpeedTestSection()
 
             VStack(alignment: .leading, spacing: 10) {
@@ -681,6 +685,33 @@ struct FiberOpticsCard: View {
             }
             Text("Readings and limits come from the fiber module itself. Receive power is the most useful: a drop toward the low limit usually means a dirty or bent fiber.")
                 .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+}
+
+/// Model, firmware, uptime and NAT sessions: the things to look at when the gateway keeps needing a reboot.
+private struct GatewayDeviceCard: View {
+    @Environment(DashboardModel.self) private var model
+
+    var body: some View {
+        let i = model.gatewayInfo
+        let n = model.natTable
+        DetailCard(title: "Device", systemImage: "cpu") {
+            DetailRow(key: "Model", value: [i?.manufacturer, i?.model].compactMap { $0 }.joined(separator: " ").nilIfEmpty, mono: false)
+            DetailRow(key: "Firmware", value: i?.firmware)
+            DetailRow(key: "Up for", value: i?.uptimeText, mono: false)
+            DetailRow(key: "Last restart", value: i?.lastRestart?.formatted(date: .abbreviated, time: .shortened), mono: false)
+            DetailRow(key: "NAT sessions", value: n?.summary ?? model.natTableError.map { _ in "Unavailable" },
+                      mono: false, last: (n?.topHosts.isEmpty ?? true))
+            if let n, !n.topHosts.isEmpty {
+                ForEach(Array(n.topHosts.enumerated()), id: \.offset) { idx, h in
+                    DetailRow(key: NetworkReport.natHostName(h.ip, model), value: "\(h.count)",
+                              last: idx == n.topHosts.count - 1)
+                }
+            }
+        }
+        if let e = model.natTableError, n == nil {
+            Text("Couldn't read the NAT table: \(e)").font(.caption).foregroundStyle(.secondary)
         }
     }
 }
